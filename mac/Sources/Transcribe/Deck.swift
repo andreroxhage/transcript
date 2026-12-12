@@ -117,7 +117,7 @@ private struct RecorderDisplay: View {
                     lamp(started == nil ? Instrument.gt : Instrument.gc)
                     // Waiting, the board's status says nothing: the title does.
                     if started == nil, !waiting {
-                        Typeset("Ready", .bodyDigits, Instrument.gd)
+                        Typeset((model.onboarding == nil ? model.downloadWord : nil) ?? "Ready", .bodyDigits, Instrument.gd)
                     } else if started != nil {
                         Typeset("Recording", .label, Instrument.gc)
                     }
@@ -254,7 +254,7 @@ private struct FileDisplay: View {
                     Typeset("No speech found", .body, Instrument.gi)
                 } else {
                     Circle().fill(Instrument.gt).frame(width: 8, height: 8).accessibilityHidden(true)
-                    Typeset(phase?.word ?? "Ready to transcribe", .bodyDigits, Instrument.gd)
+                    Typeset(phase?.word ?? (waits ? model.downloadWord : nil) ?? "Ready to transcribe", .bodyDigits, Instrument.gd)
                 }
             }
             .frame(height: 18)
@@ -305,8 +305,13 @@ private struct FileDisplay: View {
         .clipped()
     }
 
+    /// The sample waits for the model's download (S48 G4).
+    private var waits: Bool { model.waitingSample != nil && model.waitingSample == model.file }
+
     /// Where a file from elsewhere is ("M4A in Downloads"), and how long the run takes: a twelfth of the file, at least 10 s.
+
     private var line: String {
+        if waits { return "Starts when the model is in" }
         if model.preparing { return "This replaces the transcript, the speaker names, the stars and the summary." }
         // While the alert says the file can't be read, no estimate (`S-3-file-unreadable`).
         let unreadable = model.file.map { model.error?.failureReason == Failure.unreadable($0).failureReason } ?? false
@@ -410,7 +415,8 @@ private struct FileSettings: View {
                 }
             }
             // Shown before Transcribe, which waits for the model (`S-3-model-missing`).
-            if let note { ModelWarning(model: whisperModel, note: note) }
+            // A waiting sample's display says it already while the download runs (S48 G4); a stopped one shows here with its fix.
+            if let note, model.waitingSample != model.file || model.downloadWord == nil { ModelWarning(model: whisperModel, note: note) }
         }
         .padding([.horizontal, .top], 16) // grid: ok the board's `.f4-p`
         .padding(.bottom, 22) // grid: ok the board's `.f4-p`, its wall in it

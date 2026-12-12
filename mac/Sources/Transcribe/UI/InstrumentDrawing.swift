@@ -89,6 +89,11 @@ enum Glyph: String {
     case lock = #"<rect x="3.250" y="7" width="9.500" height="6.750" rx="1.750"/><path d="M5.250 7V5a2.750 2.750 0 0 1 5.500 0v2"/>"#
     case warning = #"<path d="M8 2.200l6.300 11.300H1.700z"/><path d="M8 6.400v3.400M8 11.700v.100"/>"#
     case speaker = #"<path d="M2.500 6v4h2.500l3.500 3V3L5 6zM10.800 5.700a3.400 3.400 0 0 1 0 4.600"/>"#
+    /// Onboarding's (S48): a page of text, this Mac, the sound it plays, and a smaller play.
+    case document = #"<path d="M4.5 1.75h4.75l3 3v8.5a1 1 0 0 1-1 1h-6.75a1 1 0 0 1-1-1V2.75a1 1 0 0 1 1-1z"/><path d="M5.75 7.75h4.5M5.75 10.25h4.5M5.75 5.25h1.5"/>"#
+    case laptop = #"<rect x="2.75" y="3.25" width="10.5" height="7" rx="1"/><path d="M1.25 12.75h13.5"/>"#
+    case callAudio = #"<path d="M2.25 6v4h2.5l3.5 3V3l-3.5 3z"/><path d="M10.75 5.75a3 3 0 0 1 0 4.5M12.75 3.75a6 6 0 0 1 0 8.5"/>"#
+    case sample = #"<path fill="black" stroke="none" d="M5 3.25v9.5l7.5-4.75z"/>"#
     case chevron = #"<path d="M2 5l3-3 3 3M2 9l3 3 3-3"/>"#
     case up = #"<path d="M5 10.500V1.500M1.500 5L5 1.500 8.500 5"/>"#
     case down = #"<path d="M5 1.500v9M1.500 7L5 10.500 8.500 7"/>"#

@@ -44,6 +44,9 @@ public struct WhisperModel: Sendable, Equatable {
                      bytes: 3_095_033_483, memory: 4 << 30, appleSilicon: true),
     ]
 
+    /// Without the language it is for: "KB-Whisper Large", as the download line names it.
+    public var shortTitle: String { title.components(separatedBy: " (").first ?? title }
+
     public static func named(_ name: String) -> WhisperModel? { catalog.first { $0.name == name } }
 
     /// Twice and four times what the model uses, because macOS, the speaker model and the summary model share the memory.

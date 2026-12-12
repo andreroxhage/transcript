@@ -69,4 +69,4 @@ summary with a local model, and keeps every transcript as Markdown in a library.
 
 - Recordings and transcripts are confidential: client meetings, research interviews. Never copy them into the repo, a test, a log, a PR, or a prompt. Test with `mac/tools/make-test-audio.sh` audio in `/tmp`.
 - Never read a real library folder (`~/Library/Application Support/Transcript/Recordings/`) without its owner's OK in chat.
-- Everything runs offline; add no network calls except to the local Ollama and the model downloads: the Whisper model chosen (at launch when it is missing, or picked in the model picker), the Silero VAD model and FluidAudio's speaker models (plain GETs of public files from Hugging Face, with a Range header to resume; nothing about the user is sent).
+- Everything runs offline; add no network calls except to the local Ollama and the model downloads: the Whisper model chosen (when the user asks for it: onboarding's Download key, Try a Sample, or a pick in the model picker), the Silero VAD model and FluidAudio's speaker models (plain GETs of public files from Hugging Face, with a Range header to resume; nothing about the user is sent).

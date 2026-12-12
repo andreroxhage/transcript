@@ -25,11 +25,18 @@ nonisolated final class ComputerAudio: @unchecked Sendable {
 
     /// macOS has refused the permission a process tap needs: a tap would only record silence, so Record says so before it starts.
     /// shortcut: TCC's private preflight, looked up at run time; if it disappears this is false and Record keeps today's prompt and wait.
-    static var refused: Bool {
+    static var refused: Bool { allowed == false }
+
+    /// The owner's answer to that permission; nil: not asked yet (onboarding's row, S48 G7).
+    static var allowed: Bool? {
         guard let tcc = dlopen("/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC", RTLD_NOW),
-              let preflight = dlsym(tcc, "TCCAccessPreflight") else { return false }
+              let preflight = dlsym(tcc, "TCCAccessPreflight") else { return nil }
         typealias Preflight = @convention(c) (CFString, CFDictionary?) -> Int32
-        return unsafeBitCast(preflight, to: Preflight.self)("kTCCServiceAudioCapture" as CFString, nil) == 1  // 0 granted, 1 denied, 2 not asked
+        return switch unsafeBitCast(preflight, to: Preflight.self)("kTCCServiceAudioCapture" as CFString, nil) { // 0 granted, 1 denied, 2 not asked
+        case 0: true
+        case 1: false
+        default: nil
+        }
     }
 
     /// Asks macOS for that permission without opening a tap (onboarding, S44-D4); returns when the owner has answered.
