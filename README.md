@@ -39,8 +39,8 @@ Summaries go to Ollama, which runs on your Mac too.
 
 You do this once. Transcript is signed but not notarized by Apple, which is why macOS asks.
 
-The first time it starts, Transcript downloads its speech model. To see what it does before you record anything, choose
-**File › Try a Sample**.
+The first time it starts, Transcript walks you through a few steps and downloads the speech model you pick. To see what it does
+before you record anything, choose **Try a Sample**.
 
 ## Build it yourself
 
