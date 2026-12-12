@@ -321,6 +321,24 @@ enum Engine {
         ["/opt/homebrew/bin/ollama", "/usr/local/bin/ollama"].contains(where: FileManager.default.isExecutableFile(atPath:))
     }
 
+    /// Ollama's list of its models (`/api/tags`), or nil when its server does not answer.
+    @concurrent
+    nonisolated static func ollamaTags() async -> Data? {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:11434/api/tags")!)
+        request.timeoutInterval = 3
+        return try? await URLSession.shared.data(for: request).0
+    }
+
+    /// Downloads a model into the local Ollama, as `ollama pull` does; returns when it is in.
+    @concurrent
+    nonisolated static func pull(_ model: String) async throws {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:11434/api/pull")!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 24 * 3600
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["model": model, "stream": false])
+        _ = try await URLSession.shared.data(for: request)
+    }
+
     /// Asks the local Ollama server for a summary, or for the names in a transcript.
     @concurrent
     nonisolated static func chat(prompt: String, model: String, options: [String: Int] = [:]) async throws -> String {

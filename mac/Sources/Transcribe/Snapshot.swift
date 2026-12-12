@@ -427,6 +427,9 @@ enum Snapshot {
             return seven
         }
         let background = seven(.background, at: 0)
+        // `S-11-sample-waiting`: the sample, waiting for the model (S48 G4).
+        var sample = Library()
+        sample.add("Today", "Exempelmöte", "10:12", 30, .waiting, .chosen)
         // Opened by the pointer: no line lit.
         var shared = seven(.chosen, at: 0)
         shared.menuLit = -1
@@ -449,9 +452,13 @@ enum Snapshot {
         return ["S-7-search": search, "S-7-no-results": none, "S-7-every-kind-of-row": every, "S-7-row-states": states, "S-7-long-titles": long,
                 "S-7-window-in-the-background": background,
                 "S-1-start": seven(nil, at: 0), "start-english-mac": seven(nil, at: 0),
-                "onboarding-microphone": seven(nil, at: 0), "onboarding-call-audio": seven(nil, at: 0), "onboarding-language": seven(nil, at: 0),
-                "onboarding-model": seven(nil, at: 0), "S-1-settings": seven(nil, at: 0),
-                "S-1-first-run": Library(), "S-10-small-start": seven(nil, at: 0), "S-10-large-start": seven(nil, at: 0),
+                "S-1-settings": seven(nil, at: 0),
+                "S-1-first-run": Library(), "S-11-sample-waiting": sample,
+                "S-11-welcome": Library(), "S-11-model": Library(), "S-11-model-english": Library(), "S-11-recording": Library(),
+                "S-11-recording-allowed": Library(), "S-11-recording-not-allowed": Library(), "S-11-summaries-no-ollama": Library(),
+                "S-11-summaries-no-model": Library(), "S-11-first-transcript": Library(), "S-11-first-transcript-ready": Library(),
+                "S-11-first-transcript-failed": Library(), "S-11-first-transcript-no-model": Library(), "S-11-start-downloading": Library(),
+                "S-10-small-start": seven(nil, at: 0), "S-10-large-start": seven(nil, at: 0),
                 "S-7-lid-is-closed": seven(nil, at: 0), "call-audio-denied": seven(nil, at: 0), "S-2-recording": seven(nil, at: 0, recording: true, running: .recording),
                 "S-1-test-microphone": seven(nil, at: 0), "S-1-silent-microphone": seven(nil, at: 0), "S-2-waiting-for-permission": seven(nil, at: 0),
                 "S-2-silent": seven(nil, at: 0, recording: true, running: .recording),
@@ -1038,6 +1045,9 @@ enum Snapshot {
         fflush(stdout)
     }
 
+    /// snap.sh's made-up terms, kept before a state changes them.
+    private static let sampleVocabulary = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["vocabulary"]
+
     /// Sample data a person could make in the app: a short Swedish meeting with two speakers, one named.
     /// The sample audio is the test meeting from tools/make-test-audio.sh when it exists.
     private static func show(_ state: String, in model: AppModel) {
@@ -1057,7 +1067,7 @@ enum Snapshot {
         let recording = ["S-2-recording", "S-2-microphone-only", "S-2-silent", "S-10-small-recording", "S-10-large-recording"].contains(state)
         recorded = recording && still ? 754 : nil
         silent = ["S-1-silent-microphone", "S-2-silent"].contains(state)
-        modelMissing = state == "S-3-model-missing"
+        modelMissing = ["S-3-model-missing", "S-11-model", "S-11-model-english", "S-11-first-transcript-no-model", "S-11-sample-waiting"].contains(state)
         quiet = ["S-3-no-speech-found", "S-3-silent-recording"].contains(state)
         // A drag hovers over the start page; the dragged file itself is the system's.
         model.dropping = ["S-3-drop-a-file": .file, "S-3-drop-several-files": .several, "S-3-drop-wrong-file": .wrongType][state]
@@ -1066,9 +1076,12 @@ enum Snapshot {
         model.waitingForPermission = state == "S-2-waiting-for-permission"
         model.testingMicrophone = ["S-1-test-microphone", "S-1-silent-microphone"].contains(state)
         model.editingSettings = state == "S-1-settings"
-        // S44-D7: onboarding's steps over the start page; no other state shows it.
-        model.onboarding = ["onboarding-microphone": .microphone, "onboarding-call-audio": .callAudio, "onboarding-language": .language,
-                            "onboarding-model": .model][state]
+        // S48: onboarding's steps over the start page; no other state shows it. Its download, permissions and summaries as each board has them.
+        model.onboarding = state.hasPrefix("S-11-") ? ["welcome": .welcome, "model": .model, "recording": .recording, "summaries": .summaries,
+                                                       "first": .firstTranscript][state.split(separator: "-")[2]] : nil
+        model.summaries = state.hasSuffix("-no-model") && state.contains("summaries") ? .noModel : state.hasPrefix("S-11-") ? .noOllama : .ready
+        model.permissions = ["S-11-recording-allowed": (true, true), "S-11-recording-not-allowed": (true, false)][state]
+        model.waitingSample = nil
         model.anonymizing = false
         model.arrived = false
         model.showingPaper = state == "paper"
@@ -1078,19 +1091,27 @@ enum Snapshot {
         model.shownSearch = model.search
         // The boards record call audio; the argument domain holds snap.sh's switch, which wins over every other.
         var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        arguments[CallAudio.key] = state.hasPrefix("S-") || state.hasPrefix("onboarding-") || state == "call-audio-denied"
+        arguments[CallAudio.key] = state.hasPrefix("S-") || state == "call-audio-denied"
         // `S-3-another-language`: English, its usual model and three speakers; snap.sh pins the rest to Swedish.
         let english = state == "S-3-another-language"
         (arguments["language"], arguments["whisperModel"]) = english ? ("en", "whisper-large-v3-turbo") : ("sv", "kb-whisper-large")
         // S47-D5: a new user on a Mac set to English starts where App.swift registers it.
-        if state == "start-english-mac" { (arguments["language"], arguments["whisperModel"]) = TranscriptionSettings.defaults(preferredLanguages: ["en-US"]) }
+        if ["start-english-mac", "S-11-model-english"].contains(state) { (arguments["language"], arguments["whisperModel"]) = TranscriptionSettings.defaults(preferredLanguages: ["en-US"]) }
+        // Its board shows no vocabulary: a new user has none. Every other state has snap.sh's.
+        arguments["vocabulary"] = state == "S-11-model-english" ? "" : sampleVocabulary
         // S43-D8: Whisper Large v3, made-up: 42 % downloaded, stopped there (S47-D3), or chosen on a Mac with 4 GB. Every other state has a large made-up Mac.
         if state.hasPrefix("model-") { arguments["whisperModel"] = "whisper-large-v3" }
         model.download = switch state {
         case "model-downloading": ("whisper-large-v3", 0.42, nil)
         case "model-download-failed": ("whisper-large-v3", 0.42, "The network connection was lost.")
+        case "S-11-recording", "S-11-recording-allowed", "S-11-recording-not-allowed": ("kb-whisper-large", 0.12, nil)
+        case "S-11-summaries-no-ollama", "S-11-summaries-no-model": ("kb-whisper-large", 0.24, nil)
+        case "S-11-first-transcript": ("kb-whisper-large", 0.61, nil)
+        case "S-11-first-transcript-failed": ("kb-whisper-large", 0.61, "The network connection was lost.")
+        case "S-11-start-downloading", "S-11-sample-waiting": ("kb-whisper-large", 0.42, nil)
         default: nil
         }
+        model.downloadLeft = model.download == nil ? nil : 240
         model.thisMac = ThisMac(memory: (state == "model-does-not-fit" ? 4 : 64) << 30, appleSilicon: true, freeDisk: 500_000_000_000)
         model.speakerCount = english ? 3 : 0
         UserDefaults.standard.removeVolatileDomain(forName: UserDefaults.argumentDomain)
@@ -1113,17 +1134,19 @@ enum Snapshot {
         case "S-7-a-part-is-missing", "S-3-file-ready", "S-10-small-file-ready", "S-10-large-file-ready",
              "S-3-file-settings", "S-3-another-language", "S-3-file-from-finder", "S-3-playing-the-file",
              "S-3-transcribing", "S-10-small-transcribing",
-             "S-3-file-unreadable", "S-3-model-missing", "S-3-no-speech-found", "S-3-silent-recording", "model-downloading", "model-download-failed", "model-does-not-fit":
+             "S-3-file-unreadable", "S-3-model-missing", "S-3-no-speech-found", "S-3-silent-recording", "model-downloading", "model-download-failed", "model-does-not-fit",
+             "S-11-sample-waiting":
             // A board's file is a recording in the library, or one opened from Downloads; its length the boards' 12:34.
             if AppModel.folder == Microphone.snapshotLibrary {
                 let finder = ["S-3-file-from-finder", "S-3-file-unreadable"].contains(state)
                 let folder = finder ? AppModel.folder.appending(path: "Downloads") : AppModel.folder
                 let file = folder.appending(path: state == "S-3-file-from-finder" ? "Intervju 14 november, kundresan från första kontakt till avtal.m4a"
-                                                  : finder ? "Intervju 14 november.m4a" : "Recording at 10:12.m4a")
+                                                  : finder ? "Intervju 14 november.m4a" : state == "S-11-sample-waiting" ? "Exempelmöte.m4a" : "Recording at 10:12.m4a")
                 try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 try? FileManager.default.copyItem(at: audio, to: file)
                 model.open(file)
-                model.duration = 754
+                model.duration = state == "S-11-sample-waiting" ? 30 : 754
+                if state == "S-11-sample-waiting" { model.waitingSample = file }
                 play(state, in: model)
                 if state == "S-3-file-unreadable" { model.error = .unreadable(file) }
             }

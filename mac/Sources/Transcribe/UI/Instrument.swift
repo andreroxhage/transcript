@@ -316,6 +316,11 @@ enum Instrument {
     static let menuSeparatorGap: CGFloat = 5
     /// Between Settings' sections (`.setw .body2`).
     static let settingsSectionGap: CGFloat = 26
+    /// The app icon's fill (`Icon/AppIcon.icon/icon.json`).
+    static let iconFill = Color(light: 0xEFE8DC, 1, dark: 0x29241E, 1)
+    /// The welcome board's icon tile: its hairline and its shadow.
+    static let iconRim = rgb(0x000000, 0.1)
+    static let iconShadow = rgb(0x000000, 0.18)
 
     private static func rgb(_ hex: UInt32, _ alpha: Double = 1) -> Color { Color(nsColor: NSColor(hex: hex).withAlphaComponent(alpha)) }
     private static func at(_ hex: UInt32, _ place: Double) -> Gradient.Stop { at(rgb(hex), place) }

@@ -30,7 +30,8 @@ struct ContentView: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("sidebarHidden") private var sidebarHidden = false
-    @AppStorage(CallAudio.key) private var callAudio = true
+    @AppStorage("whisperModel") private var whisperModel = "kb-whisper-large"
+    @AppStorage("ollamaModel") private var ollamaModel = "gemma4:12b"
     /// SPEC.md "Window sizes": the stage is under 1010.
     @State private var small = false
     @State private var shownBeforeSmall = true
@@ -58,9 +59,11 @@ struct ContentView: View {
         .ownDialog("Anonymize Transcript", isOpen: $model.anonymizing, width: 600) {
             AnonymizeSheet(found: Snapshot.people, searchError: Snapshot.searchError, copy: Snapshot.anonymizedCopy)
         }
-        // The first launch (S44-D4). Escape and a click outside end it, as Done does.
-        .ownDialog("Set Up \(AppInfo.name)", isOpen: Binding(get: { model.onboarding != nil }, set: { if !$0 { model.endOnboarding() } }), width: 400,
-                   keys: model.onboarding.map { OnboardingDialog.keys($0, callAudio: callAudio, model: model) } ?? []) {
+        // The first launch (S48). Escape and a click outside end it, as Close does.
+        .ownDialog(model.onboarding.map(OnboardingDialog.name) ?? "",
+                   isOpen: Binding(get: { model.onboarding != nil }, set: { if !$0 { model.endOnboarding() } }),
+                   width: model.onboarding.map(OnboardingDialog.width) ?? 560,
+                   keys: model.onboarding.map { OnboardingDialog.keys($0, model: model, chosen: whisperModel, summaryModel: ollamaModel) } ?? []) {
             if let step = model.onboarding { OnboardingDialog(step: step) }
         }
         // Each failure has its own title (the problem) and message (the fix), S12-D2. Last, so it stands over a dialog.
@@ -81,7 +84,6 @@ struct ContentView: View {
         .onDrop(of: [.fileURL], delegate: FileDrop(model: model))
         .onAppear {
             model.refreshLibrary()
-            model.fetchChosenModel()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshLibrary()
@@ -89,6 +91,7 @@ struct ContentView: View {
         // Quit can end the app before the name field's focus loss reaches its save.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.commitNames() }
         .task { Snapshot.runIfRequested(model: model, openSettings: openSettings) }
+        .task { if model.onboarding != nil { await model.checkSummaries() } }
     }
 
     private var showsTranscript: Bool { model.showsTranscript }

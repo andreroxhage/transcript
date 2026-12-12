@@ -332,6 +332,8 @@ def elsewhere(style):
             for p in mine.keys() | (first[m].keys() if name != OLD else set()):
                 if mine.get(p) != first[m].get(p): out.append(f'{name} {m}: --{p} is {mine.get(p)}, on {SHEET} {first[m].get(p)}')
         drawn = text[text.index('</helmet>'):]
+        # The app icon (S-11-welcome): its asset's layers and its tile's shadow, drawn by `AppIconTile`, not the Instrument's.
+        drawn = re.sub(r'<span class="ob-ic[^"]*">.*?</span>', '', drawn, flags=re.S)
         for css in set(re.findall(r'#[0-9A-Fa-f]{6}\b|#[0-9A-Fa-f]{3}\b|rgba\([\d., ]+\)', drawn)):
             if color(rgba(css, str)) not in colors and css not in LATER_DRAWN: out.append(f'{name}: {css} is drawn and no token')
     known = {(s, p) for s, p, *_ in [*RULES.values(), *SAME]}

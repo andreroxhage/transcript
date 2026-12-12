@@ -59,6 +59,9 @@ if [[ -d "$here/Icon/AppIcon.icon" ]]; then
     "$here/tools/make_icon.sh"
   fi
   cp -X "$car" "$here/Resources/AppIcon.icns" "$app/Contents/Resources/"
+  # The icon's layers, for onboarding's welcome, which draws it per mode.
+  mkdir -p "$app/Contents/Resources/IconLayers"
+  cp -X "$here"/Icon/AppIcon.icon/Assets/*.svg "$app/Contents/Resources/IconLayers/"
 fi
 # whisper-cli inside the app, so a Mac without Homebrew transcribes. Signed first, with the hardened runtime, then sealed in the app.
 mkdir -p "$app/Contents/Helpers"

@@ -166,6 +166,17 @@ final class AppModel {
     @ObservationIgnored private var downloading: Task<Void, Never>?
     /// Counts the downloads, so a stopped one that ends late does not land on the next.
     @ObservationIgnored private var downloads = 0
+    /// When the running download started and how far it was then, for its time left.
+    @ObservationIgnored private var downloadStart: (date: Date, done: Double)?
+    /// Seconds until the running download ends, from its pace so far; nil until it has one. Snapshots set it.
+    var downloadLeft: Double?
+    /// The display's status while a model downloads: "Downloading KB-Whisper Large · 42 %" (S48 G3).
+    var downloadWord: String? {
+        guard let download, download.failure == nil else { return nil }
+        return "Downloading \(WhisperModel.named(download.model)?.shortTitle ?? download.model) · \(Int(download.done * 100)) %"
+    }
+    /// Try a Sample before the model is in (S48 G4): this recording transcribes on its own when the download ends.
+    var waitingSample: URL?
 
     func displayName(_ speaker: String) -> String {
         let name = names[speaker]?.trimmingCharacters(in: .whitespaces) ?? ""
@@ -288,6 +299,7 @@ final class AppModel {
         // An anonymized copy reads "Anonymized" first, even while it is summarized.
         if item.anonymized { return .anonymized }
         if item.markdown != nil, item.markdown == summarizingURL { return .summarizing }
+        if let waitingSample, item.audio == waitingSample { return .waiting }
         if busy, item.id == selection {
             return .transcribing(phase?.fraction.map { Int(($0 * 100).rounded()) })
         }
@@ -333,7 +345,8 @@ final class AppModel {
             file = url
             markdownURL = transcriptURL(for: url)
         }
-        title = markdownURL?.deletingPathExtension().lastPathComponent ?? ""
+        // A file URL's name can come decomposed ("o" and a combining mark); the title is the composed one people type.
+        title = markdownURL?.deletingPathExtension().lastPathComponent.precomposedStringWithCanonicalMapping ?? ""
         if let markdownURL, let text = try? String(contentsOf: markdownURL, encoding: .utf8) {
             let saved = Transcript.parse(markdown: text)
             turns = saved.turns
@@ -413,6 +426,7 @@ final class AppModel {
         guard let entry = WhisperModel.named(name), !installedModels.contains(name) else { return }
         if case .doesNotFit = entry.fit(on: thisMac, installed: false) { return }
         download = (name, 0, nil)
+        (downloadStart, downloadLeft) = (nil, nil)
         downloads += 1
         let id = downloads
         let percent = Mutex(-1)
@@ -426,11 +440,12 @@ final class AppModel {
                 try await ModelDownload.file(from: entry.url, to: Engine.modelsDir.appending(path: "\(name).bin")) { done in
                     // URLSession reports every few kilobytes; the display shows whole percents.
                     guard percent.withLock({ old in defer { old = Int(done * 100) }; return old != Int(done * 100) }) else { return }
-                    Task { @MainActor in if self.downloads == id, self.download?.failure == nil { self.download?.done = done } }
+                    Task { @MainActor in if self.downloads == id, self.download?.failure == nil { self.downloaded(done) } }
                 }
                 guard downloads == id else { return }
                 download = nil
                 refreshModels()
+                await transcribeWaitingSample()
             } catch {
                 guard !Task.isCancelled, downloads == id else { return }
                 let reason = switch error {
@@ -443,11 +458,28 @@ final class AppModel {
         }
     }
 
+    private func downloaded(_ done: Double) {
+        download?.done = done
+        guard let start = downloadStart else { downloadStart = (.now, done); return }
+        let pace = (done - start.done) / Date.now.timeIntervalSince(start.date)
+        downloadLeft = pace > 0 ? (1 - done) / pace : nil
+    }
+
+    /// The model has arrived: the sample that waited for it is transcribed, unless something else runs or records now.
+    private func transcribeWaitingSample() async {
+        guard let url = waitingSample else { return }
+        waitingSample = nil
+        // Busy with another run: the sample stays as it is, with its Transcribe key, rather than wait for good.
+        guard !busy, recordingStarted == nil else { return }
+        if file != url { open(url) }
+        if turns.isEmpty { await transcribe() }
+    }
+
     /// Try a Sample is making its audio: a second press waits for nothing and adds nothing.
     @ObservationIgnored private var makingSample = false
 
     /// File › Try a Sample (S47-D6): the made-up meeting, made once with this Mac's voices, joins the library and is transcribed.
-    /// A model still downloading is waited for. A sample transcribed before just opens.
+    /// Before the model is in, it waits on its page and transcribes when the download ends. A sample transcribed before just opens.
     func trySample() async {
         guard !busy, !makingSample, recordingStarted == nil else { return }
         makingSample = true
@@ -470,14 +502,15 @@ final class AppModel {
         refreshLibrary()
         open(url)
         guard turns.isEmpty else { return }
-        await downloading?.value
+        // The model is not in yet (S48 G4): the sample waits on its page, and the download starts if nothing fetches it.
+        let chosen = UserDefaults.standard.string(forKey: "whisperModel") ?? ""
+        // Never stops another model's download; a model that does not fit this Mac is never fetched, and Transcribe says so.
+        if isMissing(chosen), download == nil || download?.failure != nil { fetchModel(chosen) }
+        if download?.model == chosen {
+            waitingSample = url
+            return
+        }
         await transcribe()
-    }
-
-    /// At launch: a chosen model that is missing, in the catalog and fits starts downloading, so a new Mac needs no script (S47-D3).
-    func fetchChosenModel() {
-        guard Snapshot.voice == nil, let name = UserDefaults.standard.string(forKey: "whisperModel"), download == nil else { return }
-        if isMissing(name) { fetchModel(name) }
     }
 
     /// The display's Cancel: the model stays chosen, with Try Again.
@@ -656,8 +689,44 @@ final class AppModel {
     var recordingComputerAudio = false
     /// The start card's Test Microphone popover shows, so its microphone is open. Recording turns it off.
     var testingMicrophone = false
-    /// The first launch's step that shows (S44-D4); nil once onboarding is done. Snapshot mode and the CLI never start it.
-    var onboarding: OnboardingStep? = Snapshot.voice == nil && !CLI.requested && Onboarding.shows(.standard) ? .microphone : nil
+    /// The first launch's step that shows (S48); nil once onboarding is done. Snapshot mode and the CLI never start it.
+    var onboarding: OnboardingStep? = Snapshot.voice == nil && !CLI.requested && Onboarding.shows(.standard) ? .welcome : nil
+    /// What summaries need that this Mac lacks (S48 G6): onboarding's summaries step shows only when it is not `.ready`.
+    enum Summaries { case ready, noOllama, noModel }
+    var summaries = Summaries.ready
+    var onboardingSteps: [OnboardingStep] { Onboarding.steps(summariesReady: summaries == .ready) }
+
+    /// Asks the local Ollama for its models. A server that does not answer, with Ollama on this Mac, is only stopped: the summary says so later.
+    func checkSummaries() async {
+        let model = UserDefaults.standard.string(forKey: "ollamaModel") ?? ""
+        if let tags = await Engine.ollamaTags() {
+            summaries = Onboarding.ollamaHas(model, tags: tags) ? .ready : .noModel
+        } else {
+            summaries = Engine.ollamaApp != nil || Engine.ollamaCLI ? .ready : .noOllama
+        }
+    }
+
+    /// Download gemma4:12b (S48 G6): pulled through the local Ollama while onboarding goes on. A failure shows when a summary is asked for.
+    func pullSummaryModel(_ model: String) {
+        // Not checked again: onboarding has moved on, and a summary asked for later says the model is missing.
+        Task { try? await Engine.pull(model) }
+    }
+
+    /// What macOS answered to onboarding's Allow (S48 G7); nil until it was pressed. Snapshots set it.
+    var permissions: (microphone: Bool?, callAudio: Bool?)?
+
+    /// The microphone first, then call audio; each prompt shows once macOS has answered the one before.
+    func askPermissions() async {
+        let microphone = await AVCaptureDevice.requestAccess(for: .audio)
+        await ComputerAudio.ask()
+        permissions = (microphone, ComputerAudio.allowed)
+    }
+
+    /// The next step, or the end after the last.
+    func nextOnboardingStep() {
+        guard let step = onboarding else { return }
+        if let next = Onboarding.next(after: step, in: onboardingSteps) { onboarding = next } else { endOnboarding() }
+    }
 
     /// Escape, a click outside, Done: the rest is done later from Settings (S44-D6). A step's key shows the next one after this.
     func endOnboarding() {

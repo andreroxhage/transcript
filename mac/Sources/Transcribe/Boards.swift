@@ -810,7 +810,7 @@ extension Instrument {
             "keyOn": .keyOn, "keySmallWindow": .keySmallWindow, "menuTape": .menuTape, "printed": .printed,
             "printedSmallWindow": .printedSmallWindow, "time": .time, "share": .share, "label": .label,
             "group": .group, "new": .new, "tape": .tape, "tapeKept": .tapeKept,
-            "tapeKey": .tapeKey, "fileKind": .fileKind, "fileCount": .fileCount, "body": .body, "bodyDigits": .bodyDigits,
+            "tapeKey": .tapeKey, "fileKind": .fileKind, "fileCount": .fileCount, "body": .body, "bodyDigits": .bodyDigits, "lead": .lead,
             "said": .said, "summary": .summary, "note": .note, "sheetNote": .sheetNote,
             "caption": .caption, "fileName": .fileName, "code": .code, "row": .row, "rowChosen": .rowChosen, "rowFound": .rowFound,
             "rowDetail": .rowDetail, "rowDetailFound": .rowDetailFound, "minute": .minute,
