@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>__BUNDLE_ID__</string>
+<key>CFBundleName</key><string>__NAME__</string>
+<key>CFBundleDisplayName</key><string>__NAME__</string>
+<key>CFBundleExecutable</key><string>__NAME__</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleIconName</key><string>AppIcon</string>
+<key>NSAccentColorName</key><string>AccentColor</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1</string>
+<key>CFBundleVersion</key><string>__BUILD__</string>
+<key>LSMinimumSystemVersion</key><string>26.0</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSAudioCaptureUsageDescription</key><string>__NAME__ records the computer's audio, for example a video call, and transcribes it on this Mac.</string>
+<key>NSMicrophoneUsageDescription</key><string>__NAME__ records meetings from the microphone and transcribes them on this Mac.</string>
+</dict></plist>

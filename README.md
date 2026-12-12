@@ -1,0 +1,59 @@
+# Transcript
+
+Offline transcription for Mac.
+
+Transcript records a meeting or opens an audio file and turns it into text on your Mac. It finds who spoke when, lets you name the
+speakers and can write a short summary. Every transcript is a Markdown file in a library you can search.
+
+It is made for conversations you can't send to a cloud service: client meetings, research interviews, anything confidential.
+
+- **Record** from a microphone, or from a microphone and the computer's sound together, for calls.
+- **Open** an audio file you already have.
+- **Transcribe** with Whisper. Swedish uses KB-Whisper from the National Library of Sweden; other languages use OpenAI's Whisper.
+- **Speakers** are found and split for you. Name them once and the whole transcript follows.
+- **Summarize** with a local model through Ollama, if you want summaries.
+- **Anonymize** a copy before you share it. People become labels such as "Person A", and so do the companies and places you pick.
+  Emails, phone numbers and personal ID numbers are taken out. Finding the names needs Ollama too.
+
+## Privacy
+
+Your audio and transcripts never leave your Mac. Transcript goes online only to download its models from Hugging Face the first time
+it needs them: the speech model you pick, a voice detector and the speaker models. Those downloads send nothing about you or your audio.
+Summaries go to Ollama, which runs on your Mac too.
+
+## What you need
+
+- A Mac with Apple silicon (M1 or later).
+- macOS 26 or later.
+- About 4 GB of free disk space for the models (1.6 to 3.1 GB, depending on the speech model).
+- For summaries only: [Ollama](https://ollama.com) and a model in it.
+
+## Install
+
+1. Download the latest `Transcript-<version>.zip` from [Releases](../../releases).
+2. Open the zip and drag **Transcript.app** into your **Applications** folder.
+3. Open Transcript. The first time, macOS says it can't check the app for malicious software: click **Done**.
+4. Open **System Settings › Privacy & Security**. Scroll down to **Security**, find the line about Transcript, and click
+   **Open Anyway**.
+5. In the dialog that follows, click **Open Anyway** again and enter your password.
+
+You do this once. Transcript is signed but not notarized by Apple, which is why macOS asks.
+
+The first time it starts, Transcript downloads its speech model. To see what it does before you record anything, choose
+**File › Try a Sample**.
+
+## Build it yourself
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Credits
+
+Transcript is made by André Roxhage and Ludwig Cederberg.
+
+It stands on [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [KB-Whisper](https://huggingface.co/KBLab/kb-whisper-large),
+[FluidAudio](https://github.com/FluidInference/FluidAudio), [pyannote](https://github.com/pyannote/pyannote-audio) and
+[Silero VAD](https://github.com/snakers4/silero-vad). Their licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).

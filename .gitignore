@@ -1,0 +1,16 @@
+.DS_Store
+.env*
+*.xcodeproj/
+xcuserdata/
+DerivedData/
+.claude/settings.local.json
+.context/
+# Plans and design: kept on the owner's Mac only
+/docs/
+
+# Mac app
+.build/
+.swiftpm/
+/mac/Resources/
+/mac/shots/
+/mac/dist/

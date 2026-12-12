@@ -1,0 +1,8 @@
+#!/bin/sh
+# Every change reaches main through a pull request, so each clone blocks a direct push to main itself.
+while read -r _ _ remote_ref _; do
+  if [ "$remote_ref" = refs/heads/main ]; then
+    echo "Push to main is blocked. Push a branch and merge it with a pull request." >&2
+    exit 1
+  fi
+done
