@@ -2,6 +2,11 @@
 
 Offline transcription for Mac.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/transcript-dark.png">
+  <img alt="Transcript showing a Swedish meeting: the library on the left, the summary and the transcript in the middle, the two speakers and their talk share on the right." src="screenshots/transcript-light.png">
+</picture>
+
 Transcript records a meeting or opens an audio file and turns it into text on your Mac. It finds who spoke when, lets you name the
 speakers and can write a short summary. Every transcript is a Markdown file in a library you can search.
 
