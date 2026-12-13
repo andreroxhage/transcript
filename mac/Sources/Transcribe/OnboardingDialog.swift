@@ -39,6 +39,7 @@ struct OnboardingDialog: View {
         case .welcome: AppInfo.name
         case .model: "Speech model"
         case .recording: "Recording"
+        case .files: "Where files go"
         case .summaries: "Summaries"
         case .firstTranscript: "Your first transcript"
         }
@@ -57,6 +58,12 @@ struct OnboardingDialog: View {
             }
             .padding(.bottom, 1)
             .overlay(alignment: .bottom) { Instrument.line.frame(height: 1) }
+            DownloadLine(endOfOnboarding: false)
+        case .files:
+            Typeset("New recordings and their transcripts are saved here.", .lead, Instrument.ink2)
+            ProjectRows()
+            Button { model.addProject() } label: { KeyLabel("Add Project", icon: .plus, iconSize: 16) }
+                .buttonStyle(.key(.small))
             DownloadLine(endOfOnboarding: false)
         case .summaries:
             if model.summaries == .noModel {
@@ -151,7 +158,7 @@ struct OnboardingDialog: View {
         let next = { model.nextOnboardingStep() }
         let notNow = DialogKey("Not Now", action: next)
         switch step {
-        case .welcome:
+        case .welcome, .files:
             return [.init("Continue", .ink, action: next)]
         case .model:
             guard model.isMissing(chosen) else { return [.init("Continue", .ink, action: next)] }
@@ -208,7 +215,38 @@ private struct PermissionRow: View {
     }
 }
 
-/// Step 5: the three ways to a first transcript (S48 G4). Each ends onboarding first.
+/// Where files go (S56-G7): each project's folder, with its own Choose Folder….
+private struct ProjectRows: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(ProjectStore.shared.projects.list) { project in
+                HStack(spacing: 12) {
+                    HStack(alignment: .top, spacing: 12) {
+                        GlyphImage(.folder).foregroundStyle(Instrument.ink2).frame(width: 20).padding(.top, 1).accessibilityHidden(true) // grid: ok the board's `.ob-g`
+                        VStack(alignment: .leading, spacing: 2) {
+                            Typeset(project.name, .label, Instrument.ink)
+                            Typeset(Projects.shown(project.folder), .body, Instrument.ink2).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // The board's `.ob-row>.key`: in the row's middle.
+                    Button { model.chooseFolder(for: project.id, inSettings: false) } label: { KeyLabel("Choose Folder…") }
+                        .buttonStyle(.key(.small))
+                        .accessibilityLabel("Choose Folder for \(project.name)")
+                }
+                .padding(.vertical, 12)
+                .padding(.top, 1)
+                .overlay(alignment: .top) { Instrument.line.frame(height: 1) }
+            }
+        }
+        .padding(.bottom, 1)
+        .overlay(alignment: .bottom) { Instrument.line.frame(height: 1) }
+    }
+}
+
+/// Step 6: the three ways to a first transcript (S48 G4). Each ends onboarding first.
 private struct FirstTranscript: View {
     @Environment(AppModel.self) private var model
 

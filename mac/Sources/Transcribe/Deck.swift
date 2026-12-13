@@ -116,10 +116,15 @@ private struct RecorderDisplay: View {
                 HStack(spacing: 8) {
                     lamp(started == nil ? Instrument.gt : Instrument.gc)
                     // Waiting, the board's status says nothing: the title does.
-                    if started == nil, !waiting {
+                    let store = ProjectStore.shared
+                    if started == nil, !waiting, store.unavailable {
+                        Typeset("Can’t save to \(store.current.name)", .bodyDigits, Instrument.gd)
+                    } else if started == nil, !waiting {
                         Typeset((model.onboarding == nil ? model.downloadWord : nil) ?? "Ready", .bodyDigits, Instrument.gd)
                     } else if started != nil {
                         Typeset("Recording", .label, Instrument.gc)
+                        // Where it goes, once there is more than one place (S56).
+                        if store.projects.list.count > 1 { Typeset("· \(store.current.name)", .bodyDigits, Instrument.gd) }
                     }
                 }
                 Spacer(minLength: 0)
@@ -151,8 +156,10 @@ private struct RecorderDisplay: View {
                     Typeset("Choose Allow in the macOS prompt.", .bodyDigits, Instrument.gd)
                         .padding(.top, -2) // grid: ok the board's 4 under the title
                 } else {
+                    let store = ProjectStore.shared
                     number("0:00", Instrument.idle)
-                    Typeset("Everything stays on this Mac.", .bodyDigits, Instrument.gd)
+                    Typeset(store.unavailable ? Failure.projectGone(store.current.name).recoverySuggestion ?? "" : "Everything stays on this Mac.",
+                            .bodyDigits, Instrument.gd)
                 }
             }
             .padding(.top, (waiting ? numberTop + 40 : numberTop) - 24) // grid: ok the board's title, 190 from the display's top

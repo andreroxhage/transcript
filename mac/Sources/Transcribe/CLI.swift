@@ -27,7 +27,7 @@ enum CLI {
     }
 
     private static var selfTests: Bool {
-        ["--anonymize-selftest", "--cancel-selftest", "--summarize-selftest", "--sample-selftest", "--migrate-selftest"].contains(where: CommandLine.arguments.contains)
+        ["--anonymize-selftest", "--cancel-selftest", "--summarize-selftest", "--sample-selftest", "--migrate-selftest", "--projects-selftest"].contains(where: CommandLine.arguments.contains)
     }
 
     /// Where the self-tests work, instead of the owner's library (`Microphone.folder`). Nil in every other run.
@@ -58,6 +58,7 @@ enum CLI {
         }
         if let selfTestFolder, args.contains("--summarize-selftest") { return try await summarizeSelfTest(in: selfTestFolder) }
         if let selfTestFolder, args.contains("--sample-selftest") { return try await sampleSelfTest(in: selfTestFolder) }
+        if let selfTestFolder, args.contains("--projects-selftest") { return try projectsSelfTest(in: selfTestFolder) }
         if let selfTestFolder, args.contains("--migrate-selftest") { return try migrateSelfTest(in: selfTestFolder) }
         if let selfTestFolder { return try anonymizeSelfTest(in: selfTestFolder) }
         // Try a Sample's audio, made with this Mac's voices: `--sample out.caf [--language sv]`.
@@ -218,6 +219,73 @@ enum CLI {
         defaults.setPersistentDomain(["language": "en"], forName: newDomain)
         try fact("settings: a second run does nothing", !DataMove.copySettings(from: oldDomain, to: defaults, domain: newDomain)
                  && defaults.persistentDomain(forName: newDomain)?["language"] as? String == "en")
+    }
+
+    /// Projects (S56) on temporary folders: a new title names the files, Move to Project moves them, and a project's new folder takes
+    /// its recordings along. The projects are the self-test's own, never saved.
+    private static func projectsSelfTest(in dir: URL) throws {
+        func fact(_ text: String, _ holds: Bool) throws {
+            guard holds else { throw Failure("not so: \(text)") }
+            print(text)
+        }
+        let manager = FileManager.default, library = dir.appending(path: "Recordings")
+        let defaults = UserDefaults.standard
+        defaults.setVolatileDomain(defaults.volatileDomain(forName: UserDefaults.argumentDomain).merging(["notesEnabled": false, "language": "sv"]) { $1 },
+                                   forName: UserDefaults.argumentDomain)
+        try fact("isolated: a temporary library", AppModel.folder == library && library.path.hasPrefix(manager.temporaryDirectory.path)
+                 && ProjectStore.shared.isolated)
+        defer { try? manager.removeItem(at: dir) }
+        let other = dir.appending(path: "Other"), moved = dir.appending(path: "Moved")
+        try manager.createDirectory(at: library, withIntermediateDirectories: true)
+        try manager.createDirectory(at: other, withIntermediateDirectories: true)
+        let audio = library.appending(path: "Recording 2026-12-12 10.12.00.wav")
+        try Engine.writeWAV([Float](repeating: 0, count: 16_000), to: audio)
+        let files = { (folder: URL) in (try? manager.contentsOfDirectory(atPath: folder.path))?.sorted() ?? [] }
+        let recording = { (md: URL) in (try? String(contentsOf: md, encoding: .utf8)).flatMap { Transcript.parse(markdown: $0).recording } }
+
+        let model = AppModel()
+        model.open(audio)
+        model.turns = [Turn(speaker: "Speaker 1", start: 0, text: "Hej.")]
+        model.title = "Kickoff med Nordlykt"
+        model.saveTitle()
+        let base = FileNames.base(date: .now, title: "Kickoff med Nordlykt", taken: [])
+        try fact("renamed: \(files(library))", files(library) == [base + ".md", base + ".wav"] && model.error == nil)
+        try fact("renamed: the transcript names the recording's new path", recording(library.appending(path: base + ".md")) == library.appending(path: base + ".wav").path)
+        model.title = "kickoff med nordlykt"
+        model.saveTitle()
+        let lower = FileNames.base(date: .now, title: "kickoff med nordlykt", taken: [])
+        try fact("renamed, case only: \(files(library))", files(library) == [lower + ".md", lower + ".wav"] && model.error == nil)
+        model.title = "Kickoff med Nordlykt"
+        model.saveTitle()
+
+        var project: Project?
+        try ProjectStore.shared.change { project = try $0.add(name: "Other", folder: other.path) }
+        model.refreshLibrary()
+        guard let item = model.library.first, let project else { throw Failure("not so: one recording in the library") }
+        model.move(item, to: project.id)
+        try fact("moved: \(files(other))", files(library).isEmpty && files(other) == [base + ".md", base + ".wav"] && model.error == nil)
+        try fact("moved: the transcript names the recording's new path", recording(other.appending(path: base + ".md")) == other.appending(path: base + ".wav").path)
+
+        model.setFolder(of: project.id, to: moved, move: true)
+        try fact("new folder: \(files(moved))", files(other).isEmpty && files(moved) == [base + ".md", base + ".wav"] && model.error == nil
+                 && ProjectStore.shared.projects.list.last?.folder == moved.path)
+        try fact("new folder: the transcript names the recording's new path", recording(moved.appending(path: base + ".md")) == moved.appending(path: base + ".wav").path)
+
+        let second = library.appending(path: "Recording 2026-12-12 11.00.00.wav")
+        try Engine.writeWAV([Float](repeating: 0, count: 16_000), to: second)
+        model.open(second)
+        model.turns = [Turn(speaker: "Speaker 1", start: 0, text: "Hej igen.")]
+        model.busy = true
+        model.title = "Kickoff med Nordlykt"
+        model.saveTitle()
+        try fact("waits: the files keep their names during a run", files(library).contains(second.lastPathComponent))
+        model.busy = false
+        try fact("waits: renamed when the run ends, \(files(library))", files(library) == [base + ".md", base + ".wav"] && model.error == nil)
+        model.refreshLibrary()
+        guard let clash = model.library.first else { throw Failure("not so: the second recording in the library") }
+        model.move(clash, to: project.id)
+        try fact("moved, name taken: \(files(moved))", files(moved) == [base + " 2.md", base + " 2.wav", base + ".md", base + ".wav"] && model.error == nil
+                 && recording(moved.appending(path: base + " 2.md")) == moved.appending(path: base + " 2.wav").path)
     }
 
     /// File › Try a Sample twice in a temporary library: the first adds one recording and transcribes it with two speakers, the second
@@ -523,31 +591,35 @@ enum CLI {
         model.save()
         guard let before = try notesCopy("Lansering.md"), let item = model.library.first(where: { $0.id == "Lansering" }) else { throw Failure("not so: the transcript has a note") }
         model.rename(item, to: "  Lansering, beslut \n")
-        let after = try notesCopy("Lansering.md") ?? ""
+        // A new title names the files too (S56-Q4).
+        let lansering = FileNames.base(date: .now, title: "Lansering, beslut", taken: [])
+        let after = try notesCopy(lansering + ".md") ?? ""
         try fact("rename in the row: the note moves to the new title, the old name is gone", model.error == nil && after.hasSuffix(" Lansering, beslut.md")
                  && manager.fileExists(atPath: notes.appending(path: after).path) && !manager.fileExists(atPath: notes.appending(path: before).path)
-                 && Transcript.parse(markdown: try String(contentsOf: library.appending(path: "Lansering.md"), encoding: .utf8)).title == "Lansering, beslut"
-                 && model.library.first { $0.id == "Lansering" }?.displayTitle == "Lansering, beslut")
+                 && Transcript.parse(markdown: try String(contentsOf: library.appending(path: lansering + ".md"), encoding: .utf8)).title == "Lansering, beslut"
+                 && !manager.fileExists(atPath: library.appending(path: "Lansering.md").path)
+                 && model.library.first { $0.id == lansering }?.displayTitle == "Lansering, beslut" && model.selection == lansering)
         let renamed = try files()
-        for typed in ["", " \n", "Lansering, beslut"] { model.rename(model.library.first { $0.id == "Lansering" }!, to: typed) }
+        for typed in ["", " \n", "Lansering, beslut"] { model.rename(model.library.first { $0.id == lansering }!, to: typed) }
         try fact("rename to nothing or the same title: refused, nothing written", try files() == renamed)
 
         // A rename finished by a click on another row: its own file is renamed, the row clicked stays chosen and open.
         try Transcript.markdown(title: "Intervju", language: "Swedish", turns: [Turn(speaker: "Speaker 1", start: 0, text: "Hej.")], summary: "")
             .write(to: library.appending(path: "Intervju.md"), atomically: true, encoding: .utf8)
         model.refreshLibrary()
-        model.select("Lansering")
+        model.select(lansering)
         model.rename(model.library.first { $0.id == "Intervju" }!, to: "Intervju 2")
-        try fact("rename of a row that is not open: that file renamed, the open one kept", model.selection == "Lansering" && model.title == "Lansering, beslut"
-                 && Transcript.parse(markdown: try String(contentsOf: library.appending(path: "Intervju.md"), encoding: .utf8)).title == "Intervju 2"
-                 && Transcript.parse(markdown: try String(contentsOf: library.appending(path: "Lansering.md"), encoding: .utf8)).title == "Lansering, beslut")
+        let intervju = FileNames.base(date: .now, title: "Intervju 2", taken: [])
+        try fact("rename of a row that is not open: that file renamed, the open one kept", model.selection == lansering && model.title == "Lansering, beslut"
+                 && Transcript.parse(markdown: try String(contentsOf: library.appending(path: intervju + ".md"), encoding: .utf8)).title == "Intervju 2"
+                 && Transcript.parse(markdown: try String(contentsOf: library.appending(path: lansering + ".md"), encoding: .utf8)).title == "Lansering, beslut")
         // Its file gone before the rename ends: nothing is renamed, least of all the transcript that is open.
-        let gone = model.library.first { $0.id == "Intervju" }!
-        try manager.removeItem(at: library.appending(path: "Intervju.md"))
+        let gone = model.library.first { $0.id == intervju }!
+        try manager.removeItem(at: library.appending(path: intervju + ".md"))
         model.refreshLibrary()
         let kept = try files()
         model.rename(gone, to: "Fel titel")
         try fact("rename of a row whose file is gone: the open transcript keeps its title, nothing written", try files() == kept
-                 && model.selection == "Lansering" && model.title == "Lansering, beslut")
+                 && model.selection == lansering && model.title == "Lansering, beslut")
     }
 }

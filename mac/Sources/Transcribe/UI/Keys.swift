@@ -213,6 +213,8 @@ struct KeyFace: ButtonStyle {
     var mark = false
     /// The chosen one of several: it stays up while it is pressed.
     var chosen = false
+    /// Its words this far from the left edge, where a board says so (the project key's `.pj-k`, 11).
+    var leading: CGFloat?
 
     func held(_ on: Bool) -> KeyFace {
         var face = self
@@ -273,7 +275,7 @@ private struct Key: View {
         } else {
             let outer = 16 * size.zoom
             label
-                .padding(.leading, face.joined == .trailing ? outer : size.inset)
+                .padding(.leading, face.leading ?? (face.joined == .trailing ? outer : size.inset))
                 .padding(.trailing, face.popUp ? (face.shortens ? 32 : 36) : face.joined == .leading ? outer : size.inset)
                 .frame(maxWidth: face.fill == nil ? nil : .infinity, alignment: face.fill ?? .center)
                 .frame(height: size.cap)

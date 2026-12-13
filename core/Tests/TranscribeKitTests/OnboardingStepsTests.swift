@@ -2,26 +2,26 @@ import Foundation
 import Testing
 @testable import TranscribeKit
 
-@Test func theStepsGoWelcomeModelRecordingSummariesFirstTranscript() {
-    #expect(Onboarding.steps(summariesReady: false) == [.welcome, .model, .recording, .summaries, .firstTranscript])
+@Test func theStepsGoWelcomeModelRecordingFilesSummariesFirstTranscript() {
+    #expect(Onboarding.steps(summariesReady: false) == [.welcome, .model, .recording, .files, .summaries, .firstTranscript])
 }
 
 @Test func summariesThatWorkLeaveTheirStepOut() {
     let steps = Onboarding.steps(summariesReady: true)
-    #expect(steps == [.welcome, .model, .recording, .firstTranscript])
-    #expect(Onboarding.header(.firstTranscript, in: steps) == "4 of 4")
+    #expect(steps == [.welcome, .model, .recording, .files, .firstTranscript])
+    #expect(Onboarding.header(.firstTranscript, in: steps) == "5 of 5")
 }
 
 @Test func theHeaderCountsTheWelcomeButShowsNoneOnIt() {
     let steps = Onboarding.steps(summariesReady: false)
     #expect(Onboarding.header(.welcome, in: steps) == nil)
-    #expect(Onboarding.header(.model, in: steps) == "2 of 5")
-    #expect(Onboarding.header(.firstTranscript, in: steps) == "5 of 5")
+    #expect(Onboarding.header(.model, in: steps) == "2 of 6")
+    #expect(Onboarding.header(.firstTranscript, in: steps) == "6 of 6")
 }
 
 @Test func eachStepLeadsToTheNextAndTheLastToNone() {
     let steps = Onboarding.steps(summariesReady: true)
-    #expect(Onboarding.next(after: .recording, in: steps) == .firstTranscript)
+    #expect(Onboarding.next(after: .files, in: steps) == .firstTranscript)
     #expect(Onboarding.next(after: .firstTranscript, in: steps) == nil)
 }
 

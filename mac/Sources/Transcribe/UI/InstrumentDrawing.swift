@@ -94,12 +94,20 @@ enum Glyph: String {
     case laptop = #"<rect x="2.75" y="3.25" width="10.5" height="7" rx="1"/><path d="M1.25 12.75h13.5"/>"#
     case callAudio = #"<path d="M2.25 6v4h2.5l3.5 3V3l-3.5 3z"/><path d="M10.75 5.75a3 3 0 0 1 0 4.5M12.75 3.75a6 6 0 0 1 0 8.5"/>"#
     case sample = #"<path fill="black" stroke="none" d="M5 3.25v9.5l7.5-4.75z"/>"#
+    /// Projects' (S56): Add Project's plus.
+    case plus = #"<path d="M8 3v10M3 8h10"/>"#
+    /// The project key's when its folder is gone (S56-G6).
+    case folderGone = #"<path d="M1.750 4.250a1.250 1.250 0 0 1 1.250-1.250h3l1.500 1.750h5.500a1.250 1.250 0 0 1 1.250 1.250v6a1.250 1.250 0 0 1-1.250 1.250H3a1.250 1.250 0 0 1-1.250-1.250z" stroke-dasharray="2.2 2.2"/>"#
+    /// Folder not found's (`.pj-w`).
+    case caution = #"<path d="M8 2.250l6 10.500H2z"/><path d="M8 6.750v2.500M8 11.250h.010"/>"#
+    /// A menu line that opens another menu (`.pm-r`).
+    case more = #"<path d="M3 3l4 4-4 4"/>"#
     case chevron = #"<path d="M2 5l3-3 3 3M2 9l3 3 3-3"/>"#
     case up = #"<path d="M5 10.500V1.500M1.500 5L5 1.500 8.500 5"/>"#
     case down = #"<path d="M5 1.500v9M1.500 7L5 10.500 8.500 7"/>"#
 
     /// The box it is drawn in.
-    private var box: CGSize { self == .chevron ? CGSize(width: 10, height: 14) : [.up, .down].contains(self) ? CGSize(width: 10, height: 12) : CGSize(width: 16, height: 16) } // grid: ok the boards' icon boxes
+    private var box: CGSize { [.chevron, .more].contains(self) ? CGSize(width: 10, height: 14) : [.up, .down].contains(self) ? CGSize(width: 10, height: 12) : CGSize(width: 16, height: 16) } // grid: ok the boards' icon boxes
 
     /// So many points high, to be colored by `foregroundStyle`.
     fileprivate func image(_ height: CGFloat) -> NSImage? {
