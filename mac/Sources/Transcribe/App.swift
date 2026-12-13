@@ -66,13 +66,18 @@ struct TranscribeApp: App {
                     Task { await model.toggleRecording() }
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
-                .disabled(model.busy)
+                .disabled(model.busy || (model.recordingStarted == nil && ProjectStore.shared.unavailable))
                 Button("Transcribe File…") { model.openPanel() }
                     .keyboardShortcut("o")
-                    .disabled(model.busy || model.recordingStarted != nil)
+                    .disabled(model.busy || model.recordingStarted != nil || ProjectStore.shared.unavailable)
                 Button("Try a Sample") { Task { await model.trySample() } }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
-                    .disabled(model.busy || model.recordingStarted != nil)
+                    .disabled(model.busy || model.recordingStarted != nil || ProjectStore.shared.unavailable)
+                Divider()
+                // Where new recordings go (S56): the sidebar's key, with shortcuts.
+                Menu("Project") { ProjectMenuItems(model: model) }
+                Menu("Move to Project") { MoveToProjectItems(model: model) }
+                    .disabled(model.item == nil || model.busy || model.recordingStarted != nil || ProjectStore.shared.projects.list.count < 2)
                 // Both dialogs open from the start page's keys, so only while it shows.
                 Button("Test Microphone…") { model.testingMicrophone = true }
                     .keyboardShortcut("m", modifiers: [.command, .shift])

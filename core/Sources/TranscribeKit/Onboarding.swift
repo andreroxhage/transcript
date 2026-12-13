@@ -20,7 +20,7 @@ public enum Onboarding {
 
 /// The first launch's steps, in order (S48's boards). The language is part of the model's step (S48 G5).
 public enum OnboardingStep: Sendable, CaseIterable {
-    case welcome, model, recording, summaries, firstTranscript
+    case welcome, model, recording, files, summaries, firstTranscript
 }
 
 extension Onboarding {

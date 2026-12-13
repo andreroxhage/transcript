@@ -20,10 +20,10 @@ final class Microphone: NSObject, AVCaptureFileOutputRecordingDelegate {
     /// buffer is written, and a `close()` in between stopped the session and left a 0 s file.
     private(set) var isRecording = false
 
-    /// The library. Snapshot mode and the anonymize self-check get a throwaway one, never the owner's recordings.
+    /// The library: the current project's folder (S56). Snapshot mode and the anonymize self-check get a throwaway one, never the owner's recordings.
     static var folder: URL {
         if let test = CLI.selfTestFolder { return test.appending(path: "Recordings") }
-        return ProcessInfo.processInfo.environment["APP_SNAPSHOT", default: ""].isEmpty ? Engine.support.appending(path: "Recordings") : snapshotLibrary
+        return ProcessInfo.processInfo.environment["APP_SNAPSHOT", default: ""].isEmpty ? ProjectStore.shared.folder : snapshotLibrary
     }
     static let snapshotLibrary = FileManager.default.temporaryDirectory.appending(path: "\(AppInfo.name)-snapshot-library")
 

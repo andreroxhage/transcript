@@ -29,6 +29,19 @@ struct Failure: LocalizedError {
     /// Named, so Record, the CLI and the snapshot `call-audio-denied` say the same.
     nonisolated static let callAudioRefused = Failure("Call audio is not allowed",
                                                       fix: "Open System Settings › Privacy & Security › Screen & System Audio Recording, turn on \(AppInfo.name) under System Audio Recording Only, then press Record again.")
+    /// The current project's folder is gone (S56-G6): the board `S-12-folder-missing`'s words.
+    nonisolated static func projectGone(_ name: String) -> Failure {
+        Failure("Can’t save to \(name)", fix: "The folder of \(name) is not there. Connect its drive, or locate the folder.")
+    }
+    nonisolated static func projectProblem(_ error: Error) -> Failure {
+        switch error as? Projects.Problem {
+        case .noName: Failure("A project needs a name", fix: "Type a name for it.")
+        case .nameTaken(let name): Failure("“\(name)” is already a project", fix: "Choose another name.")
+        case .folderTaken(let name): Failure("That folder is “\(name)”’s", fix: "Choose a folder that is not in another project, or has none inside it.")
+        case .lastProject: Failure("The last project stays", fix: "Add another project first.")
+        case nil: Failure.of(error, problem: "Could not change the project")
+        }
+    }
     /// Named for the boards `S-3-file-unreadable`, `S-3-silent-recording` and `S-3-model-missing`.
     nonisolated static func unreadable(_ file: URL) -> Failure {
         Failure("\(AppInfo.name) can’t read the audio in “\(file.lastPathComponent)”", fix: "Convert it to M4A or WAV, then try again.")

@@ -82,11 +82,13 @@ final class AppModel {
     /// 0 lets the diarizer decide.
     var speakerCount = 0
     /// Busy with a recording's transcription. A summary is not: it saves into its own transcript, whatever is open then (#62).
-    var busy = false
+    var busy = false { didSet { renameIfWaiting() } }
     /// Busy with whisper and the diarizer.
     var transcribing = false
     /// The transcript the local model is summarizing, open or not. One at a time.
-    var summarizingURL: URL?
+    var summarizingURL: URL? { didSet { renameIfWaiting() } }
+    /// The transcript whose new title waits for its run or summary to end before it renames the files (S56-G9).
+    private var renameWaiting: URL?
     /// Drops a summary of turns that Transcribe Again replaced.
     private var summaryRun = 0
     /// The open transcript is being summarized.
@@ -113,6 +115,10 @@ final class AppModel {
     /// What a drag over the window holds, while it hovers (boards `S-3-drop-*`).
     var dropping: Dropping?
     var showingSpeakers = true
+    /// Choose Folder… on a project with recordings asks first (S56-G10).
+    var folderChange: FolderChange?
+    /// A library row being dragged: the projects show, to drop it on one (board `S-12-drag-to-project`).
+    var draggingRow: LibraryItem?
     var settingsTab: SettingsTab = .general
     /// The language the current transcript was made with.
     private(set) var language = "auto"
@@ -127,7 +133,7 @@ final class AppModel {
     /// Edit > Search Transcripts: each press gives the search field focus.
     var searchRequests = 0
     var selection: String?
-    static let folder = Microphone.folder
+    static var folder: URL { Microphone.folder }
     static let audioTypes: Set = ["caf", "m4a", "mp3", "wav", "aiff", "aif", "mp4", "mov", "m4v"]
 
     /// Speaker labels in order of first appearance, except that the "Speaker N" labels take their own places by N: a name keeps its
@@ -481,7 +487,7 @@ final class AppModel {
     /// File › Try a Sample (S47-D6): the made-up meeting, made once with this Mac's voices, joins the library and is transcribed.
     /// Before the model is in, it waits on its page and transcribes when the download ends. A sample transcribed before just opens.
     func trySample() async {
-        guard !busy, !makingSample, recordingStarted == nil else { return }
+        guard !busy, !makingSample, recordingStarted == nil, !projectGone() else { return }
         makingSample = true
         defer { makingSample = false }
         let language = UserDefaults.standard.string(forKey: "language") ?? "sv"
@@ -581,7 +587,7 @@ final class AppModel {
         // Not opened (its file is gone, or a made-up row): the title must not land on the transcript that is open.
         if markdownURL == item.markdown {
             title = new
-            save()
+            saveTitle()
         }
         if let chosen, chosen != item.id { select(chosen) }
     }
@@ -612,15 +618,14 @@ final class AppModel {
     /// with the transcript: a name, not a path, because the anonymized file is shared and a folder path can hold a client's name.
     /// A new title moves the old copy (S3-D4). Nil when nothing was written; a failed write shows the error and the library save goes on.
     private func copyToNotes(_ saved: Transcript.Saved, anonymized: Bool, date: Date, duration: TimeInterval?) -> NotesFolder.Copy? {
-        let defaults = UserDefaults.standard
-        let folder = defaults.string(forKey: "notesFolder") ?? ""
-        guard defaults.bool(forKey: "notesEnabled"), !folder.isEmpty,
-              anonymized || !defaults.bool(forKey: "notesAnonymizedOnly") else { return nil }
+        let notes = ProjectStore.shared.notes
+        let folder = notes.folder
+        guard notes.enabled, !folder.isEmpty, anonymized || !notes.anonymizedOnly else { return nil }
         do {
             return try NotesFolder.write(saved, to: URL(fileURLWithPath: folder), date: date, duration: duration)
         } catch {
             self.error = Failure("Could not copy the transcript to the notes folder",
-                                 fix: "\(error.localizedDescription) Check the folder in Settings > General.")
+                                 fix: "\(error.localizedDescription) Check the folder in Settings > Projects.")
             return nil
         }
     }
@@ -637,12 +642,14 @@ final class AppModel {
     /// The saved copy, in the current notes folder. The library file keeps only the note's file name (`parse` accepts
     /// no path), so a rename or the Trash never reaches outside that folder.
     private static func notesCopyURL(_ name: String?) -> URL? {
-        let folder = UserDefaults.standard.string(forKey: "notesFolder") ?? ""
+        let folder = ProjectStore.shared.notes.folder
         guard let name, !folder.isEmpty else { return nil }
         return URL(fileURLWithPath: folder).appending(path: name)
     }
 
     func showLibrary() {
+        // A missing project folder is never made: it may be on a drive that is not connected (S56-G6).
+        guard !projectGone() else { return }
         try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
         NSWorkspace.shared.open(Self.folder)
     }
@@ -753,7 +760,7 @@ final class AppModel {
                 return
             }
             // The first computer-audio start waits for the permission prompt; a second click must not start another recording.
-            guard !startingRecording else { return }
+            guard !startingRecording, !projectGone() else { return }
             let computerAudio = UserDefaults.standard.bool(forKey: CallAudio.key)
             guard !computerAudio || !ComputerAudio.refused else {
                 self.error = .callAudioRefused
@@ -801,6 +808,7 @@ final class AppModel {
 
     /// Asks for a file, then shows its transcription settings.
     func openPanel() {
+        guard !projectGone() else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = Self.opens
         if panel.runModal() == .OK, let url = panel.url { open(url) }
@@ -815,7 +823,7 @@ final class AppModel {
     }
 
     func transcribe() async {
-        guard let file, !busy, !justStopped else { return }
+        guard let file, !busy, !justStopped, !projectGone() else { return }
         commitNames()
         InPlaceField.endEditing()
         // The board's `transcribe`: playback stops and goes back to 0:00, so Cancel lifts the arm.
@@ -1132,4 +1140,263 @@ final class AppModel {
 /// A drag over the window: one file it opens, several, or a file that is not audio or video.
 enum Dropping {
     case file, several, wrongType
+}
+
+/// A project's new folder, waiting for the owner's answer: move its recordings, or leave them (board `S-12-folder-change`).
+struct FolderChange {
+    let project: UUID
+    let folder: URL
+    let count: Int
+    let from: String
+    /// The Settings window asks; onboarding's dialog is in the main window.
+    let inSettings: Bool
+}
+
+// MARK: Projects (S56)
+
+extension AppModel {
+    /// Choose Folder… and Locate Folder…: a folder that has recordings asks whether they move along.
+    func chooseFolder(for id: UUID, inSettings: Bool) {
+        guard let project = ProjectStore.shared.projects.list.first(where: { $0.id == id }) else { return }
+        let panel = NSOpenPanel()
+        (panel.canChooseDirectories, panel.canChooseFiles, panel.canCreateDirectories) = (true, false, true)
+        panel.prompt = "Choose"
+        panel.message = "Choose the folder for “\(project.name)”."
+        if Projects.state(of: project.folder) == .present { panel.directoryURL = URL(filePath: project.folder, directoryHint: .isDirectory) }
+        guard panel.runModal() == .OK, let url = panel.url,
+              url.standardizedFileURL.path(percentEncoded: false) != URL(filePath: project.folder, directoryHint: .isDirectory).standardizedFileURL.path(percentEncoded: false)
+        else { return }
+        let count = Projects.state(of: project.folder) == .present ? Self.recordings(in: project.folder).filter { !$0.anonymized }.count : 0
+        if count > 0 {
+            folderChange = FolderChange(project: id, folder: url, count: count, from: project.folder, inSettings: inSettings)
+        } else {
+            setFolder(of: id, to: url, move: false)
+        }
+    }
+
+    /// Add Project: a folder, named after it; the name changes in Settings › Projects.
+    func addProject() {
+        let panel = NSOpenPanel()
+        (panel.canChooseDirectories, panel.canChooseFiles, panel.canCreateDirectories) = (true, false, true)
+        panel.prompt = "Add Project"
+        panel.message = "Choose the folder that this project's recordings go to."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let store = ProjectStore.shared
+        let name = url.lastPathComponent
+        let names = Set(store.projects.list.map { $0.name.lowercased() })
+        let free = ([name] + (2...99).map { "\(name) \($0)" }).first { !names.contains($0.lowercased()) } ?? name
+        do {
+            try store.change { _ = try $0.add(name: free, folder: url.path) }
+        } catch {
+            self.error = .projectProblem(error)
+        }
+    }
+
+    func renameProject(_ id: UUID, to name: String) {
+        do { try ProjectStore.shared.change { try $0.rename(id, to: name) } } catch { self.error = .projectProblem(error) }
+    }
+
+    /// Takes a project off the list; its files stay. Removing the current one opens the first.
+    func removeProject(_ id: UUID) {
+        let store = ProjectStore.shared
+        let current = id == store.current.id
+        if current { guard canSwitchProject else { return }; close() }
+        do { try store.change { try $0.remove(id) } } catch { self.error = .projectProblem(error) }
+        if current { refreshLibrary() }
+    }
+
+    func setNotes(of id: UUID, _ change: (inout Project.Notes) -> Void) {
+        guard var notes = ProjectStore.shared.projects.list.first(where: { $0.id == id })?.notes else { return }
+        change(&notes)
+        ProjectStore.shared.change { $0.setNotes(id, to: notes) }
+    }
+
+    /// A recording or a transcription goes on into the folder it started in: the switch waits for it.
+    var canSwitchProject: Bool { recordingStarted == nil && !busy && !waitingForPermission }
+
+    func switchProject(to id: UUID) {
+        guard canSwitchProject, id != ProjectStore.shared.current.id else { return }
+        close()
+        ProjectStore.shared.change { $0.select(id) }
+        selection = nil
+        refreshLibrary()
+    }
+
+    /// Record, Transcribe File… and Try a Sample need the project's folder: when it is gone, the alert says so and nothing starts.
+    func projectGone() -> Bool {
+        let store = ProjectStore.shared
+        store.check()
+        guard store.unavailable else { return false }
+        error = .projectGone(store.current.name)
+        return true
+    }
+
+    /// A new title names the files too (S56-G9): "2026-12-12 Kickoff". The recording in the library and the anonymized copy
+    /// follow; a recording from elsewhere stays where it is.
+    func saveTitle() {
+        save()
+        guard let old = markdownURL, !isAnonymized, old.deletingLastPathComponent().standardizedFileURL == Self.folder.standardizedFileURL,
+              recordingURL == nil || recordingURL != file,
+              // The boards' made-up library keeps its names from one shot to the next.
+              ProcessInfo.processInfo.environment["APP_SNAPSHOT"] == nil else { return }
+        // A summary or a run saves into the file it started with: the files keep their names until it ends.
+        guard summarizingURL != old, !busy else { renameWaiting = old; return }
+        renameWaiting = nil
+        let base = baseName
+        let copyID = library.first { $0.id == base }?.copyID
+        let taken = Set(library.map(\.id)).subtracting([base, copyID].compactMap(\.self))
+        let new = FileNames.base(date: itemDate, title: title, taken: taken)
+        guard new != base else { return }
+        var moves = [(old, Self.folder.appending(path: new + ".md"))]
+        if let file, file.deletingLastPathComponent().standardizedFileURL == Self.folder.standardizedFileURL,
+           file.deletingPathExtension().lastPathComponent == base {
+            moves.append((file, Self.folder.appending(path: new + "." + file.pathExtension)))
+        }
+        let newCopy = Self.anonymizedBase(new, people: people) + Self.anonymizedSuffix
+        if let copyID, let copy = library.first(where: { $0.id == copyID })?.markdown,
+           !taken.contains(where: { $0.caseInsensitiveCompare(newCopy) == .orderedSame }) {
+            moves.append((copy, Self.folder.appending(path: newCopy + ".md")))
+        }
+        do {
+            try Self.move(moves)
+        } catch {
+            self.error = Failure("Could not rename the files of “\(title)”", fix: "\(error.localizedDescription) The title is saved; the files keep their names.")
+            return
+        }
+        if let audio = moves.first(where: { $0.0 == file })?.1 { file = audio }
+        markdownURL = moves[0].1
+        // The transcript names its recording by path.
+        save()
+    }
+
+    private func renameIfWaiting() {
+        guard let waiting = renameWaiting, !busy, summarizingURL == nil else { return }
+        renameWaiting = nil
+        if waiting == markdownURL { saveTitle() }
+    }
+
+    /// Moves a recording's files to another project's folder, under names that are free there (S56-G5).
+    func move(_ item: LibraryItem, to id: UUID) {
+        let store = ProjectStore.shared
+        guard let target = store.projects.list.first(where: { $0.id == id }), id != store.current.id,
+              recordingURL == nil || item.audio != recordingURL, !(busy && item.id == selection),
+              item.markdown == nil || item.markdown != summarizingURL else { return }
+        guard Projects.state(of: target.folder) != .notAFolder, Projects.state(of: target.folder) == .present
+                || target.folder == Engine.support.appending(path: "Recordings").path else {
+            error = .projectGone(target.name)
+            return
+        }
+        if item.id == selection { close() }
+        let copy = item.copyID.flatMap { id in library.first { $0.id == id } }
+        do {
+            try Self.moveFiles(of: item, copy: copy, to: URL(filePath: target.folder, directoryHint: .isDirectory),
+                               notes: target.notes.folder == store.notes.folder)
+        } catch {
+            self.error = Failure("Could not move “\(item.displayTitle)” to “\(target.name)”",
+                                 fix: "\(error.localizedDescription) Show it in Finder and move it from there.")
+        }
+        refreshLibrary()
+    }
+
+    /// The recordings in a project's folder, for the question before its folder changes (S56-G10).
+    static func recordings(in folder: String) -> [LibraryItem] {
+        scan(URL(filePath: folder, directoryHint: .isDirectory))
+    }
+
+    /// A project's new folder; `move` takes its recordings along (S56-G10). Files already in the new folder stay as they are.
+    func setFolder(of id: UUID, to folder: URL, move: Bool) {
+        let store = ProjectStore.shared
+        guard let project = store.projects.list.first(where: { $0.id == id }) else { return }
+        let current = id == store.current.id
+        if current { guard canSwitchProject else { return }; close() }
+        do {
+            try store.change { try $0.setFolder(id, to: folder.path) }
+        } catch {
+            self.error = .projectProblem(error)
+            return
+        }
+        if move {
+            let items = Self.recordings(in: project.folder)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                for item in items where !item.anonymized {
+                    try Self.moveFiles(of: item, copy: item.copyID.flatMap { id in items.first { $0.id == id } }, to: folder)
+                }
+                // A copy whose original is gone.
+                for item in items where item.anonymized && item.markdown.map({ FileManager.default.fileExists(atPath: $0.path) }) == true {
+                    try Self.moveFiles(of: item, copy: nil, to: folder)
+                }
+            } catch {
+                self.error = Failure("Could not move every recording of “\(project.name)”",
+                                     fix: "\(error.localizedDescription) The rest are in \(Projects.shown(project.folder)). Move them in Finder.")
+            }
+        }
+        if current { refreshLibrary() }
+    }
+
+    /// One recording's audio (when in its folder), transcript and anonymized copy, under a name free in `folder`.
+    /// `notes` false: the notes copy stays in the old project's notes folder and the transcript stops naming it (S56-G5),
+    /// so the new project's notes folder never renames or trashes a file of the same name there.
+    private static func moveFiles(of item: LibraryItem, copy: LibraryItem?, to folder: URL, notes: Bool = true) throws {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        let taken = Set(names.map { ($0 as NSString).deletingPathExtension.lowercased() })
+        var base = item.id
+        var number = 1
+        while taken.contains(base.lowercased()) {
+            number += 1
+            base = "\(item.id) \(number)"
+        }
+        var moves: [(URL, URL)] = []
+        if let audio = item.audio { moves.append((audio, folder.appending(path: base + "." + audio.pathExtension))) }
+        if let markdown = item.markdown { moves.append((markdown, folder.appending(path: base + ".md"))) }
+        if let copy = copy?.markdown {
+            // The copy's name is made from its original's: a new number goes into it too.
+            let id = copy.deletingPathExtension().lastPathComponent
+            let name = base == item.id ? id : id.replacingOccurrences(of: Self.anonymizedSuffix, with: "") + " \(number)" + Self.anonymizedSuffix
+            if !taken.contains(name.lowercased()) { moves.append((copy, folder.appending(path: name + ".md"))) }
+        }
+        // The transcript names its recording by path. Checked before the move: /var is /private/var only while the file is there.
+        let named = item.markdown.flatMap { try? String(contentsOf: $0, encoding: .utf8) }.flatMap { Transcript.parse(markdown: $0).recording }
+        let follows = named.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() } == item.audio?.resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try move(moves)
+        let audio = moves.first { $0.0 == item.audio }?.1
+        for (from, markdown) in moves where markdown.pathExtension == "md" {
+            guard let text = try? String(contentsOf: markdown, encoding: .utf8) else { continue }
+            var saved = Transcript.parse(markdown: text)
+            let recording = from == item.markdown && follows ? audio?.path : nil
+            guard recording != nil || (!notes && saved.notesCopy != nil) else { continue }
+            if let recording { saved.recording = recording }
+            if !notes { saved.notesCopy = nil }
+            let date = (try? markdown.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .now
+            try Transcript.markdown(saved).write(to: markdown, atomically: true, encoding: .utf8)
+            setCreationDate(date, of: markdown)
+        }
+    }
+
+    /// All or nothing: a failed move puts back the ones before it. A name that differs only in case is renamed in place.
+    private static func move(_ moves: [(URL, URL)]) throws {
+        var done: [(URL, URL)] = []
+        do {
+            for (from, to) in moves {
+                try moveOne(from, to)
+                done.append((from, to))
+            }
+        } catch {
+            for (from, to) in done.reversed() { try? moveOne(to, from) }
+            throw error
+        }
+    }
+
+    /// `moveItem` refuses a name that differs only in case on a disk that ignores case; `rename` would replace another file on one that does not.
+    private static func moveOne(_ from: URL, _ to: URL) throws {
+        let key: Set<URLResourceKey> = [.fileResourceIdentifierKey]
+        if from.path.lowercased() == to.path.lowercased(), from.path != to.path,
+           let a = try? from.resourceValues(forKeys: key).fileResourceIdentifier as? NSObject,
+           let b = try? to.resourceValues(forKeys: key).fileResourceIdentifier as? NSObject, a.isEqual(b) {
+            guard Darwin.rename(from.path, to.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        } else {
+            try FileManager.default.moveItem(at: from, to: to)
+        }
+    }
 }

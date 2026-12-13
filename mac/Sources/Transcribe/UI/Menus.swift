@@ -16,10 +16,12 @@ struct MenuLine {
     /// Nil where the menu has no marks.
     var checked: Bool?
     var off = false
+    /// Opens another menu beside it (`.pm-r`).
+    var more = false
     var action: () -> Void = {}
 
-    init(_ name: String, detail: String = "", checked: Bool? = nil, off: Bool = false, action: @escaping () -> Void = {}) {
-        (self.name, self.detail, self.checked, self.off, self.action) = (name, detail, checked, off, action)
+    init(_ name: String, detail: String = "", checked: Bool? = nil, off: Bool = false, more: Bool = false, action: @escaping () -> Void = {}) {
+        (self.name, self.detail, self.checked, self.off, self.more, self.action) = (name, detail, checked, off, more, action)
     }
 
     static let separator = MenuLine("")
@@ -67,8 +69,9 @@ extension View {
     }
 
     /// `message`: what is in `backticks` is a command.
-    func ownAlert(_ title: String, isOpen: Binding<Bool>, _ message: String, keys: [DialogKey] = [.init("OK", .ink)]) -> some View {
-        modifier(Shows(isOpen: isOpen, kind: .dialog(title, message, keys, .middle, 360, AnyView(AlertWords(title: title, message: message)))))
+    /// `width`: 440 for three keys with long words (`S-12-folder-change`).
+    func ownAlert(_ title: String, isOpen: Binding<Bool>, _ message: String, keys: [DialogKey] = [.init("OK", .ink)], width: CGFloat = 360) -> some View {
+        modifier(Shows(isOpen: isOpen, kind: .dialog(title, message, keys, .middle, width, AnyView(AlertWords(title: title, message: message)))))
     }
 
     /// On the key that opens a dialog.
@@ -84,6 +87,8 @@ struct MenuBody: View {
     let lines: [MenuLine]
     var lit: Int?
     var width: CGFloat = 190
+    /// A line's fill under its words, as a drop target's (`.pm .item.drop`).
+    var fill: (Int) -> Color = { _ in .clear }
     var placed: (Int, CGRect) -> Void = { _, _ in }
 
     var body: some View {
@@ -99,8 +104,13 @@ struct MenuBody: View {
                             Spacer(minLength: 0)
                             Typeset(line.detail, .menuTape, lit == index ? Instrument.onInk : Instrument.ink)
                         }
+                        if line.more {
+                            Spacer(minLength: 0)
+                            GlyphImage(.more, size: 14).foregroundStyle(lit == index ? Instrument.onInk : Instrument.ink).accessibilityHidden(true)
+                        }
                     }
                     .menuLine(checked: line.checked, lit: lit == index, ink: lit == index ? Instrument.onInk : Instrument.ink)
+                    .background(fill(index), in: .rect(cornerRadius: 12))
                     .opacity(line.off ? 0.45 : 1)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Stage.space)) } action: { placed(index, $0) }
                 }
@@ -129,6 +139,8 @@ struct DialogBody<Content: View>: View {
                     ForEach(keys.indices, id: \.self) { index in
                         Button { press(keys[index]) } label: { KeyLabel(keys[index].name) }
                             .buttonStyle(.key(.regular, keys[index].role == .ink ? .ink : .plain))
+                            // Three keys fill an alert: none gives up its words.
+                            .fixedSize()
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
@@ -394,7 +406,7 @@ private final class Layer: NSView {
         switch view.shown.kind {
         case .menu(_, let lines, let width, let place):
             content = AnyView(Placed(opener: view.opener, place: place) {
-                MenuBody(lines: lines, lit: lit, width: width) { [weak self] in self?.place($0, $1) }
+                MenuBody(lines: lines, lit: lit, width: width, placed: { [weak self] in self?.place($0, $1) })
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Stage.space)) } action: { [weak self] in self?.body = $0 }
             }
             .accessibilityHidden(true))
@@ -414,6 +426,10 @@ private final class Layer: NSView {
                 .overlaysHere())
         }
         host.rootView = AnyView(content.coordinateSpace(.named(Stage.space)).environment(\.self, environment))
+    }
+
+    private var menuName: String {
+        if case .menu(let name, _, _, _) = view.shown.kind { name } else { "" }
     }
 
     private func place(_ index: Int, _ place: CGRect) {
@@ -436,7 +452,7 @@ private final class Layer: NSView {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.window != nil else { return }
             window.makeFirstResponder(self)
-            if let lit = Snapshot.menuLit { light(lit) } else if !byMouse { move(.first) }
+            if let lit = Snapshot.menuLit(menu: menuName) { light(lit) } else if !byMouse { move(.first) }
         }
         focusWatch = window.observe(\.firstResponder) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.keepFocus() }

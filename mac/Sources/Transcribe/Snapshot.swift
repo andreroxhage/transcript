@@ -24,7 +24,39 @@ enum Snapshot {
     /// The Settings boards (`S-9-*`) and their tab. `settings-call-audio-off`: General with call audio off, for its warning.
     static let settingsBoards: [String: SettingsTab] = [
         "S-9-settings-general": .general, "S-9-settings-vocabulary": .vocabulary, "settings-call-audio-off": .general,
+        "S-12-settings-projects": .projects, "S-12-settings-projects-one": .projects, "S-12-folder-change": .projects,
     ]
+
+    /// The boards' made-up projects (`S-12-*`); every other state has the one a new user has. Paths in this Mac's home, shown with "~".
+    static func showProjects(_ state: String, in model: AppModel) {
+        let home = NSHomeDirectory()
+        let mine = Project(name: Projects.defaultName, folder: home + "/Library/Application Support/Transcript/Recordings",
+                           notes: .init(enabled: true, folder: home + "/Meetings"))
+        let nordlykt = Project(name: "Nordlykt", folder: home + "/Projekt/Nordlykt/Inspelningar",
+                               notes: .init(enabled: true, folder: home + "/Projekt/Nordlykt", anonymizedOnly: true))
+        let study = Project(name: "Interview study", folder: home + "/Projekt/Intervjustudie")
+        let ekverken = Project(name: "Ekverken", folder: "/Volumes/Projekt SSD/Ekverken")
+        let list: [Project] = switch state {
+        case "S-12-settings-projects", "S-12-folder-change": [nordlykt, study, ekverken, mine]
+        case "S-12-folder-missing": [ekverken, nordlykt, mine]
+        case "S-12-onboarding-files-two": [nordlykt, study, mine]
+        case _ where state.hasPrefix("S-12-") && !["S-12-onboarding-files", "S-12-settings-projects-one"].contains(state): [nordlykt, study, mine]
+        default: [mine]
+        }
+        var made = Projects(list[0])
+        for project in list.dropFirst() { _ = try? made.add(name: project.name, folder: project.folder, notes: project.notes) }
+        // The onboarding board lists the new project last, as Add Project adds it; the current one is the default.
+        if state == "S-12-onboarding-files-two", let first = made.list.last { made.select(first.id) }
+        ProjectStore.shared.show(made, gone: Set(made.list.filter { $0.name == "Ekverken" }.map(\.id)))
+        let current = ProjectStore.shared.current
+        model.folderChange = state == "S-12-folder-change"
+            ? FolderChange(project: current.id, folder: URL(filePath: home + "/Projekt/Nordlykt 2027"), count: 12, from: current.folder, inSettings: true)
+            : nil
+        dragging = state == "S-12-drag-to-project" ? model.library.first : nil
+        model.draggingRow = dragging
+        dropTarget = state == "S-12-drag-to-project" ? made.list.first { $0.name == "Interview study" }?.id : nil
+        movingAt = state == "S-12-move-to-project" ? CGPoint(x: 300, y: 332) : nil
+    }
     /// The boards' made-up library (`S-7-*`), instead of the folder's: its groups, how far each item got, and rows drawn in the state
     /// the pointer, the keyboard or a window in the background would give them.
     struct Library {
@@ -381,7 +413,8 @@ enum Snapshot {
     /// `AT=… STEP=togglePanel board.sh S-4-transcript`: Speakers has just been pressed and the machine hides.
     static let togglesSpeakers = ProcessInfo.processInfo.environment["APP_SNAPSHOT_STEP"] == "togglePanel"
     /// The line an own menu lights when it opens in a snapshot.
-    static var menuLit: Int? { library?.menuLit }
+    /// The line lit in the first menu open; a second one (Move to Project's) lights its first line.
+    static func menuLit(menu: String) -> Int? { menu == "Move to Project" && movingAt != nil ? 0 : library?.menuLit }
     /// A board's open menu: "Share", or "Speaker <turn>" (`S-4-share-menu`, `S-4-speaker-menu`).
     static let opensMenu = NotificationCenter.default.publisher(for: .init("SnapshotOpensMenu"))
     /// The boards' libraries, by board (`tool.sh source <board> markup`).
@@ -434,8 +467,11 @@ enum Snapshot {
         var shared = seven(.chosen, at: 0)
         shared.menuLit = -1
         var menu = seven(.menuOpen, at: 1)
+        // `S-12-move-to-project`: the same row's menu, Move to Project lit, its own menu beside it (`movingAt`).
+        var moving = seven(.menuOpen, at: 1)
+        (moving.menuAt, moving.menuLit) = (CGPoint(x: 120, y: 302), 1)
         // The board's place for the menu in the window: where the pointer was.
-        (menu.menuAt, menu.menuLit) = (CGPoint(x: 120, y: 250), 2)
+        (menu.menuAt, menu.menuLit) = (CGPoint(x: 120, y: 250), 3)
         // `S-7-search`: three rows hold "Offert", in the title or in what was said; the others do not.
         search.add("Today", "Veckomöte", "10:12", 44 * min, .summarized, said: "Vi går igenom veckan och budgeten.")
         search.add("Yesterday", "Offertgenomgång", ago: 1, "14:30", 31 * min, .summarized,
@@ -454,6 +490,9 @@ enum Snapshot {
                 "S-1-start": seven(nil, at: 0), "start-english-mac": seven(nil, at: 0),
                 "S-1-settings": seven(nil, at: 0),
                 "S-1-first-run": Library(), "S-11-sample-waiting": sample,
+                "S-12-start-project": seven(nil, at: 0), "S-12-switcher": seven(nil, at: 0), "S-12-drag-to-project": seven(nil, at: 0),
+                "S-12-recording-project": seven(nil, at: 0, recording: true, running: .recording), "S-12-move-to-project": moving,
+                "S-12-folder-missing": Library(), "S-12-onboarding-files": Library(), "S-12-onboarding-files-two": Library(),
                 "S-11-welcome": Library(), "S-11-model": Library(), "S-11-model-english": Library(), "S-11-recording": Library(),
                 "S-11-recording-allowed": Library(), "S-11-recording-not-allowed": Library(), "S-11-summaries-no-ollama": Library(),
                 "S-11-summaries-no-model": Library(), "S-11-first-transcript": Library(), "S-11-first-transcript-ready": Library(),
@@ -529,6 +568,11 @@ enum Snapshot {
     private static weak var focusBeforeSettings: NSResponder?
     /// How long the recording on the display has run, when it stands still.
     static var recorded: TimeInterval?
+    /// The board `S-12-drag-to-project`: a row held over the projects, and the one it is over.
+    static var dragging: LibraryItem?
+    static var dropTarget: UUID?
+    /// The board `S-12-move-to-project`: where Move to Project's menu stands, in the window.
+    static var movingAt: CGPoint?
     /// The microphone hears nothing (`S-1-silent-microphone`, `S-2-silent`). Observed: the test dialog stays open from one state to the next.
     static var silent: Bool {
         get { Flags.shared.silent }
@@ -914,6 +958,7 @@ enum Snapshot {
                             UserDefaults.standard.removeVolatileDomain(forName: UserDefaults.argumentDomain)
                             UserDefaults.standard.setVolatileDomain(before, forName: UserDefaults.argumentDomain)
                         }
+                        showProjects(state, in: model)
                         model.settingsTab = tab
                         openSettings()
                         try? await Task.sleep(for: .seconds(0.8))
@@ -1064,7 +1109,7 @@ enum Snapshot {
         model.summarizingURL = nil
         model.phase = nil
         // The boards' 12:34, however long the run takes to its picture.
-        let recording = ["S-2-recording", "S-2-microphone-only", "S-2-silent", "S-10-small-recording", "S-10-large-recording"].contains(state)
+        let recording = ["S-2-recording", "S-2-microphone-only", "S-2-silent", "S-10-small-recording", "S-10-large-recording", "S-12-recording-project"].contains(state)
         recorded = recording && still ? 754 : nil
         silent = ["S-1-silent-microphone", "S-2-silent"].contains(state)
         modelMissing = ["S-3-model-missing", "S-11-model", "S-11-model-english", "S-11-first-transcript-no-model", "S-11-sample-waiting"].contains(state)
@@ -1078,8 +1123,10 @@ enum Snapshot {
         model.editingSettings = state == "S-1-settings"
         // S48: onboarding's steps over the start page; no other state shows it. Its download, permissions and summaries as each board has them.
         model.onboarding = state.hasPrefix("S-11-") ? ["welcome": .welcome, "model": .model, "recording": .recording, "summaries": .summaries,
-                                                       "first": .firstTranscript][state.split(separator: "-")[2]] : nil
-        model.summaries = state.hasSuffix("-no-model") && state.contains("summaries") ? .noModel : state.hasPrefix("S-11-") ? .noOllama : .ready
+                                                       "first": .firstTranscript][state.split(separator: "-")[2]]
+                                                     : state.hasPrefix("S-12-onboarding") ? .files : nil
+        model.summaries = state.hasSuffix("-no-model") && state.contains("summaries") ? .noModel
+                        : state.hasPrefix("S-11-") || state.hasPrefix("S-12-onboarding") ? .noOllama : .ready
         model.permissions = ["S-11-recording-allowed": (true, true), "S-11-recording-not-allowed": (true, false)][state]
         model.waitingSample = nil
         model.anonymizing = false
@@ -1104,7 +1151,8 @@ enum Snapshot {
         model.download = switch state {
         case "model-downloading": ("whisper-large-v3", 0.42, nil)
         case "model-download-failed": ("whisper-large-v3", 0.42, "The network connection was lost.")
-        case "S-11-recording", "S-11-recording-allowed", "S-11-recording-not-allowed": ("kb-whisper-large", 0.12, nil)
+        case "S-11-recording", "S-11-recording-allowed", "S-11-recording-not-allowed", "S-12-onboarding-files", "S-12-onboarding-files-two":
+            ("kb-whisper-large", 0.12, nil)
         case "S-11-summaries-no-ollama", "S-11-summaries-no-model": ("kb-whisper-large", 0.24, nil)
         case "S-11-first-transcript": ("kb-whisper-large", 0.61, nil)
         case "S-11-first-transcript-failed": ("kb-whisper-large", 0.61, "The network connection was lost.")
@@ -1125,7 +1173,10 @@ enum Snapshot {
         if state == "S-7-every-kind-of-row" { model.recordingStarted = .now }
         // Every state starts with an empty library of its own (Microphone.folder); never remove the owner's.
         if AppModel.folder == Microphone.snapshotLibrary { try? FileManager.default.removeItem(at: AppModel.folder) }
-        defer { model.refreshLibrary() }
+        defer {
+            model.refreshLibrary()
+            showProjects(state, in: model)
+        }
         switch state {
         case "S-7-lid-is-closed":
             model.error = .lidClosed

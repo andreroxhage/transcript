@@ -69,6 +69,7 @@ struct ContentView: View {
         // Each failure has its own title (the problem) and message (the fix), S12-D2. Last, so it stands over a dialog.
         .ownAlert(model.error?.failureReason ?? model.error?.errorDescription ?? "",
                   isOpen: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } }), model.error?.recoverySuggestion ?? "")
+        .folderChangeAlert(inSettings: false)
         .overlaysHere()
         // Snapshots draw the window in front as the boards do, also when macOS will not make it key (a locked screen).
         .transformEnvironment(\.appearsActive) { if ProcessInfo.processInfo.environment["APP_SNAPSHOT"] != nil { $0 = true } }
@@ -315,7 +316,7 @@ private struct StartKeys: View {
             .buttonStyle(.key(small ? ContentView.smallRecordKey : .large, .coral, fill: .center))
             .frame(width: small ? 172 : 250) // grid: ok SPEC.md "Window sizes": the main key
             .keyboardShortcut(.defaultAction)
-            .disabled(!check.status.isEmpty)
+            .disabled(!check.status.isEmpty || ProjectStore.shared.unavailable)
             .task(id: model.testingMicrophone ? microphone : nil) {
                 if model.testingMicrophone { await check.open(microphone) }
             }
@@ -547,6 +548,8 @@ struct LibraryList: View {
     /// The row whose menu is open (`S-7-row-menu`), and where in the window the pointer opened it. One menu for the list: one on
     /// each row cost the lazy stack its frames while scrolling.
     @State private var menu: (item: LibraryItem, at: CGPoint)?
+    /// Move to Project's own menu, beside the row menu's line (`S-12-move-to-project`).
+    @State private var moving: (item: LibraryItem, at: CGPoint)?
     /// The list's place in the window, for the menu's.
     @State private var origin = CGPoint.zero
     @State private var pointer = Pointer()
@@ -630,24 +633,46 @@ struct LibraryList: View {
         .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { origin = $0 }
         .ownMenu(shownMenu?.item.displayTitle ?? "", isOpen: Binding { shownMenu != nil } set: { if !$0 { menu = nil } },
                  shownMenu.map { shown in
-                     [MenuLine("Show in Finder") { model.showInFinder(shown.item) }, .separator, MenuLine("Move to Trash") { model.moveToTrash(shown.item) }]
+                     [MenuLine("Show in Finder") { model.showInFinder(shown.item) },
+                      MenuLine("Move to Project", off: ProjectStore.shared.projects.list.count < 2, more: true) {
+                          moving = (shown.item, CGPoint(x: shown.at.x + 180, y: shown.at.y + 30)) // grid: ok the board's place beside the line
+                      },
+                      .separator, MenuLine("Move to Trash") { model.moveToTrash(shown.item) }]
                  } ?? [],
                  at: MenuPlace(opener: .topLeading, menu: .topLeading, x: (shownMenu?.at.x ?? 0) - origin.x, y: (shownMenu?.at.y ?? 0) - origin.y), keys: false)
+        .ownMenu("Move to Project", isOpen: Binding { shownMoving != nil } set: { if !$0 { moving = nil } },
+                 shownMoving.map { shown in
+                     ProjectStore.shared.projects.list.filter { $0.id != ProjectStore.shared.current.id }.map { project in
+                         MenuLine(project.name) { model.move(shown.item, to: project.id) }
+                     }
+                 } ?? [], width: 180,
+                 at: MenuPlace(opener: .topLeading, menu: .topLeading, x: (shownMoving?.at.x ?? 0) - origin.x, y: (shownMoving?.at.y ?? 0) - origin.y),
+                 keys: false)
         .overlay {
-            if model.library.isEmpty {
+            if ProjectStore.shared.unavailable {
+                // The folder's own words are over the list (`FolderGone`).
+            } else if model.library.isEmpty {
                 // No board draws an empty library: the tray of `S-7-no-results` with the library's words.
                 EmptyTray(icon: .waveform, title: "No recordings yet", line: "Record a meeting or drop an audio file on the window.", width: 190) // grid: ok three balanced lines in the tray
             } else if groups.isEmpty {
                 EmptyTray(icon: .search, title: "No results for “\(query)”", line: "Check the spelling or try a new search.", width: 122) // grid: ok the board's balanced lines
             }
         }
+        .overlay {
+            // The current project's folder is gone (board `S-12-folder-missing`): no list, and the way to find it.
+            if ProjectStore.shared.unavailable { FolderGone() }
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
-            SearchField(count: query.isEmpty ? 0 : groups.reduce(0) { $0 + $1.items.count }, locked: locked)
+            VStack(spacing: 0) {
+                ProjectKey()
+                SearchField(count: query.isEmpty ? 0 : groups.reduce(0) { $0 + $1.items.count }, locked: locked)
+            }
+            .overlay(alignment: .topLeading) { ProjectDropList().padding(.leading, 8).padding(.top, 38) } // grid: ok the board's menu under the key
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             SidebarFoot {
                 Button { model.openPanel() } label: { FootLabel(title: "Transcribe File…", icon: .addFile) }
-                    .disabled(locked)
+                    .disabled(locked || ProjectStore.shared.unavailable)
                     .help("Choose an audio or video file to transcribe (Command-O)")
                 Button { model.showLibrary() } label: { FootLabel(title: "Show Library in Finder", icon: .folder) }
                     .help("Show Library in Finder (Shift-Command-L)")
@@ -693,6 +718,12 @@ struct LibraryList: View {
         return (item, at)
     }
 
+    private var shownMoving: (item: LibraryItem, at: CGPoint)? {
+        if let moving { return moving }
+        guard let at = Snapshot.movingAt, let shown = shownMenu else { return nil }
+        return (shown.item, at)
+    }
+
     /// What has a title of its own to rename.
     private static func renamable(_ stage: LibraryStage) -> Bool { [.transcribed, .summarized, .anonymized].contains(stage) }
 
@@ -720,6 +751,11 @@ struct LibraryList: View {
         }
         .disabled(locked)
         .help(item.displayTitle)
+        // Onto a project under the key (S56-G5). Not a file: the window's own drop opens files.
+        .onDrag {
+            model.draggingRow = item
+            return NSItemProvider(object: item.id as NSString)
+        }
         // The ring follows the list's focus, not the row's: the rows are no stops of their own.
         .environment(\.forcedState, look == .hover ? .hover : look == .keyboard || focused && byKeyboard && chosen ? .focus : nil)
         .transformEnvironment(\.appearsActive) { if look == .background { $0 = false } }
@@ -1212,7 +1248,7 @@ struct TranscriptView: View {
             Color.clear.frame(height: 0).id(Self.pageTop)
             // Wraps: a one-line field kept the width of a long title ("Recording 2026-11-08 09.40.18"), cut it off,
             // and pushed the sidebar and the speakers out of a small window when switching to this transcript.
-            InPlaceField(name: "Title", text: $model.title, style: .title, editing: $editingTitle) { if model.title != titleBefore { model.save() } }
+            InPlaceField(name: "Title", text: $model.title, style: .title, editing: $editingTitle) { if model.title != titleBefore { model.saveTitle() } }
                 .onChange(of: editingTitle) { if editingTitle { titleBefore = model.title } }
                 .accessibilityLabel("Title")
                 .help("Click to rename")

@@ -89,6 +89,14 @@ migrate() {
     print -r -- $out | grep -q "^$fact" || { print -r -- $out; return 1; }
   done
 }
+# Projects (S56): a new title names the files, Move to Project and a new folder move them, each transcript still finds its recording.
+projects() {
+  local out
+  out=$($app --projects-selftest 2>&1) || { print -r -- $out; return 1; }
+  for fact in 'isolated: ' 'renamed: ' 'moved: ' 'new folder: ' 'renamed, case only: ' 'waits: ' 'moved, name taken: '; do
+    print -r -- $out | grep -q "^$fact" || { print -r -- $out; return 1; }
+  done
+}
 # Cancel (S28): a run cancelled in each of its three phases, and while Auto-Detect listens, leaves no whisper, no transcript, the audio as it was and the file ready.
 cancel_run() {
   local out
@@ -125,6 +133,7 @@ if [[ " $* " != *" --quick "* ]]; then
   step "cancel" cancel_run
   step "sample" $app --sample-selftest
   step "migrate" migrate
+  step "projects" projects
   step "snapshots" tools/snap.sh
   step "layout" swift tools/check-layout.swift /tmp/Transcribe-shots/*-layout.json
   step "naming speed" naming_speed

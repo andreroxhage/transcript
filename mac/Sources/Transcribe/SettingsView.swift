@@ -32,6 +32,8 @@ struct SettingsView: View {
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .navigationTitle(tab.title)
         .toolbar(removing: .title)
+        .folderChangeAlert(inSettings: true)
+        .overlaysHere()
         .probeWindow("settings")
         .noInitialFocus()
     }
@@ -40,6 +42,7 @@ struct SettingsView: View {
     private func page(_ tab: SettingsTab) -> some View {
         switch tab {
         case .general: GeneralSettings().padding(.horizontal, 32)
+        case .projects: ProjectsSettings().padding(.horizontal, 32)
         case .vocabulary: VocabularySettings().padding(.horizontal, 32)
         }
     }
@@ -47,13 +50,14 @@ struct SettingsView: View {
 
 /// The Settings tabs. Snapshot mode walks through every case.
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, vocabulary
+    case general, projects, vocabulary
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .general: "General"
+        case .projects: "Projects"
         case .vocabulary: "Vocabulary"
         }
     }
@@ -61,14 +65,18 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var glyph: Glyph {
         switch self {
         case .general: .settings
+        case .projects: .folder
         case .vocabulary: .vocabulary
         }
     }
 
+    /// Without the notes folder, which moved to each project (S56).
+    static let generalHeight: CGFloat = 596
     /// The window's height on this tab, the boards' (`S-9-*`).
     var height: CGFloat {
         switch self {
-        case .general: 830
+        case .general: Self.generalHeight
+        case .projects: 900
         case .vocabulary: 400
         }
     }
@@ -76,9 +84,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
 struct GeneralSettings: View {
     @AppStorage("ollamaModel") private var ollamaModel = "gemma4:12b"
-    @AppStorage("notesEnabled") private var notesEnabled = false
-    @AppStorage("notesFolder") private var notesFolder = ""
-    @AppStorage("notesAnonymizedOnly") private var notesAnonymizedOnly = false
     @AppStorage(CallAudio.key) private var computerAudio = true
 
     var body: some View {
@@ -94,41 +99,140 @@ struct GeneralSettings: View {
                 SettingsRow("Whisper models") { showInFinder(Engine.modelsDir, "Whisper models") }
                 SettingsRow("Recordings") { showInFinder(Microphone.folder, "Recordings") }
             }
-            SettingsSection("Notes folder", note: "Edits to the copies are not read back.") {
-                SettingsRow("Also save transcripts to a folder") { SettingsLatch(isOn: $notesEnabled, name: "Also save transcripts to a folder") }
+        }
+    }
+
+    private func showInFinder(_ folder: URL, _ name: String) -> some View {
+        Button {
+            // A missing project folder is never made (S56-G6).
+            if folder != Microphone.folder || !ProjectStore.shared.unavailable {
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            }
+            NSWorkspace.shared.open(folder)
+        } label: { KeyLabel("Show in Finder") }
+            .buttonStyle(.key(.small))
+            .accessibilityLabel("Show in Finder, \(name)")
+    }
+}
+
+/// Settings › Projects (board `S-12-settings-projects`): the list, and the chosen project's name, folder and notes copy.
+struct ProjectsSettings: View {
+    @Environment(AppModel.self) private var model
+    /// The project whose settings show under the list; the current one until another row is clicked.
+    @State private var chosen: UUID?
+    @State private var name = ""
+
+    var body: some View {
+        let store = ProjectStore.shared
+        let project = store.projects.list.first { $0.id == chosen } ?? store.current
+        VStack(alignment: .leading, spacing: Instrument.settingsSectionGap) {
+            SettingsSection("Projects", note: "Remove takes a project off this list. Its files stay.") {
+                // One part of the section: no groove between the list and its keys.
+                VStack(alignment: .leading, spacing: 0) {
+                VStack(spacing: 0) {
+                    ForEach(store.projects.list) { each in
+                        ProjectRow(project: each, chosen: each.id == project.id, current: each.id == store.current.id,
+                                   gone: store.gone(each)) {
+                            chosen = each.id
+                        }
+                    }
+                }
+                HStack(spacing: 10) {
+                    Button { model.addProject() } label: { KeyLabel("Add Project", icon: .plus, iconSize: 16) }
+                        .buttonStyle(.key(.small))
+                    Button { model.removeProject(project.id); chosen = nil } label: { KeyLabel("Remove") }
+                        .buttonStyle(.key(.small))
+                        .accessibilityLabel("Remove \(project.name)")
+                        .disabled(store.projects.list.count < 2 || (project.id == store.current.id && !model.canSwitchProject))
+                }
+                .padding(.top, 12)
+                }
+            }
+            SettingsSection(project.name, note: "Edits to the copies are not read back.") {
+                SettingsRow("Name") {
+                    Field("Name", text: $name) { if name != project.name { model.renameProject(project.id, to: name) }; name = current?.name ?? name }
+                        .frame(width: 240)
+                }
                 SettingsRow("Folder") {
                     HStack(spacing: 10) {
-                        Typeset(notesFolder.isEmpty ? "None chosen" : (notesFolder as NSString).lastPathComponent, .bodyDigits, Instrument.ink2)
+                        Typeset(URL(filePath: project.folder).lastPathComponent, .body, Instrument.ink2).lineLimit(1).help(project.folder)
+                        Button {
+                            NSWorkspace.shared.open(URL(filePath: project.folder, directoryHint: .isDirectory))
+                        } label: { KeyLabel("Show in Finder") }
+                            .buttonStyle(.key(.small))
+                            .accessibilityLabel("Show in Finder, \(project.name)")
+                            .disabled(store.gone(project))
+                        Button { model.chooseFolder(for: project.id, inSettings: true) } label: { KeyLabel("Choose Folder…") }
+                            .buttonStyle(.key(.small))
+                            .accessibilityLabel("Choose Folder…, \(project.name)")
+                    }
+                }
+                SettingsRow("Also save transcripts to a folder") {
+                    SettingsLatch(isOn: notes(project, \.enabled), name: "Also save transcripts to a folder")
+                }
+                SettingsRow("Notes folder") {
+                    HStack(spacing: 10) {
+                        Typeset(project.notes.folder.isEmpty ? "None chosen" : URL(filePath: project.notes.folder).lastPathComponent, .bodyDigits, Instrument.ink2)
                             .lineLimit(1)
-                            .help(notesFolder)
+                            .help(project.notes.folder)
                         Button {
                             let panel = NSOpenPanel()
-                            panel.canChooseFiles = false
-                            panel.canChooseDirectories = true
-                            panel.canCreateDirectories = true
+                            (panel.canChooseFiles, panel.canChooseDirectories, panel.canCreateDirectories) = (false, true, true)
                             guard panel.runModal() == .OK, let url = panel.url else { return }
-                            notesFolder = url.path
                             // Choosing a folder means the owner wants the copies.
-                            notesEnabled = true
+                            model.setNotes(of: project.id) { $0.folder = url.path; $0.enabled = true }
                         } label: { KeyLabel("Choose Folder…") }
                             .buttonStyle(.key(.small))
                             .accessibilityLabel("Choose Folder…, Notes folder")
                     }
                 }
                 SettingsRow("Copy only anonymized transcripts") {
-                    SettingsLatch(isOn: $notesAnonymizedOnly, name: "Copy only anonymized transcripts").disabled(!notesEnabled)
+                    SettingsLatch(isOn: notes(project, \.anonymizedOnly), name: "Copy only anonymized transcripts").disabled(!project.notes.enabled)
                 }
             }
         }
+        .onAppear { name = project.name }
+        .onChange(of: project.id) { name = project.name }
+        .onChange(of: project.name) { name = project.name }
     }
 
-    private func showInFinder(_ folder: URL, _ name: String) -> some View {
-        Button {
-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            NSWorkspace.shared.open(folder)
-        } label: { KeyLabel("Show in Finder") }
-            .buttonStyle(.key(.small))
-            .accessibilityLabel("Show in Finder, \(name)")
+    private var current: Project? { ProjectStore.shared.projects.list.first { $0.id == chosen } ?? ProjectStore.shared.current }
+
+    private func notes(_ project: Project, _ key: WritableKeyPath<Project.Notes, Bool>) -> Binding<Bool> {
+        Binding(get: { project.notes[keyPath: key] }, set: { value in model.setNotes(of: project.id) { $0[keyPath: key] = value } })
+    }
+}
+
+/// A project in Settings' list (`.pj-row`): its folder, name and path, and Current on the current one.
+private struct ProjectRow: View {
+    let project: Project
+    let chosen: Bool
+    let current: Bool
+    let gone: Bool
+    let choose: () -> Void
+
+    var body: some View {
+        Button(action: choose) {
+            HStack(spacing: 12) {
+                GlyphImage(gone ? .folderGone : .folder).foregroundStyle(Instrument.ink2)
+                VStack(alignment: .leading, spacing: 0) {
+                    Typeset(project.name, .label, Instrument.ink)
+                    Typeset(gone ? "Folder not found · \(project.folder)" : Projects.shown(project.folder), .note, Instrument.ink2)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if current { Typeset("Current", .tapeKept, Instrument.ink2) }
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 52)
+            .background(chosen ? Instrument.ink.opacity(0.07) : .clear, in: .rect(cornerRadius: 12))
+            .padding(.horizontal, -14)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(project.name)
+        .accessibilityValue((current ? "Current, " : "") + (gone ? "Folder not found" : Projects.shown(project.folder)))
+        .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }
 
@@ -218,5 +322,31 @@ struct VocabularySettings: View {
             Typeset("One name or term per line, spelled right.", .note, Instrument.ink2).padding(.top, 8)
             if let note { Typeset(note, .note, Instrument.ink2) }
         }
+    }
+}
+
+extension View {
+    /// Choose Folder… on a project with recordings (board `S-12-folder-change`): move them, or leave them where they are.
+    func folderChangeAlert(inSettings: Bool) -> some View { modifier(FolderChangeAlert(inSettings: inSettings)) }
+}
+
+private struct FolderChangeAlert: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let inSettings: Bool
+
+    func body(content: Content) -> some View {
+        let change = model.folderChange
+        let open = Binding(get: { model.folderChange?.inSettings == inSettings }, set: { if !$0 { model.folderChange = nil } })
+        let count = change?.count ?? 0
+        content.ownAlert("Move \(count) recording\(count == 1 ? "" : "s") to “\(change?.folder.lastPathComponent ?? "")”?", isOpen: open,
+                         "\(count == 1 ? "It is" : "They are") now in \(Projects.shown(change?.from ?? "")). Use Folder as Is leaves \(count == 1 ? "it" : "them") there.",
+                         keys: [.cancel(), .init("Use Folder as Is") { apply(change, move: false) }, .init("Move Files", .ink) { apply(change, move: true) }],
+                         width: 440)
+    }
+
+    private func apply(_ change: FolderChange?, move: Bool) {
+        guard let change else { return }
+        model.folderChange = nil
+        model.setFolder(of: change.project, to: change.folder, move: move)
     }
 }
