@@ -2,9 +2,9 @@
 # Installs what Transcript needs to run: Homebrew tools, the models and the Ollama service.
 # Safe to run again: it skips models that are already there.
 # Downloads about 13 GB: KB-Whisper large (3.1 GB), Whisper large-v3-turbo (1.6 GB), gemma4:12b (8 GB).
-# The zip (make-zip.sh) ships this file as "Install Requirements.command".
+# mac/setup.sh runs it on a new Mac.
 set -euo pipefail
-# make-zip.sh writes app.env into the shipped copy, which has no repo around it.
+# A caller may have sourced app.env already.
 [[ -n "${bundle_id:-}" ]] || source "${0:A:h:h}/app.env"
 support="$HOME/Library/Application Support/$name"
 # Before the app's first launch under its new name (S50) the models are in the old name's folder, and the app moves that folder
