@@ -20,11 +20,13 @@ import TranscribeKit
 /// The library is Microphone.snapshotLibrary, emptied for each state, never the owner's.
 /// The vocabulary and notes folder are samples passed with -vocabulary and -notesFolder (tools/snap.sh does), never the owner's.
 enum Snapshot {
-    static let states = ["anonymize", "anonymize-check", "anonymize-error", "anonymized", "library", "library-search", "paper", "states", "foundation", "kinds", "menus", "layers", "proof", "drawings"] + boardLibraries.keys.sorted() + settingsBoards.keys.sorted()
+    static let states = ["find-in-transcript", "find-no-results", "find-long-meeting", "learn-from-edits", "suggested-fixes", "suggested-fixes-finding", "suggested-fixes-empty", "suggested-fixes-skipped", "anonymize", "anonymize-finding", "anonymize-check", "anonymize-error", "anonymize-saved", "anonymized", "library", "library-search", "paper", "states", "foundation", "kinds", "menus", "layers", "proof", "drawings"] + boardLibraries.keys.sorted() + settingsBoards.keys.sorted()
+        + OnboardingWindow.snapshotStates
     /// The Settings boards (`S-9-*`) and their tab. `settings-call-audio-off`: General with call audio off, for its warning.
     static let settingsBoards: [String: SettingsTab] = [
         "S-9-settings-general": .general, "S-9-settings-vocabulary": .vocabulary, "settings-call-audio-off": .general,
         "S-12-settings-projects": .projects, "S-12-settings-projects-one": .projects, "S-12-folder-change": .projects,
+        "S-13-settings-ai": .ai, "S-13-settings-ai-connected": .ai, "S-13-settings-ai-no-apps": .ai, "S-13-settings-ai-connect-app": .ai,
     ]
 
     /// The boards' made-up projects (`S-12-*`); every other state has the one a new user has. Paths in this Mac's home, shown with "~".
@@ -32,21 +34,27 @@ enum Snapshot {
         let home = NSHomeDirectory()
         let mine = Project(name: Projects.defaultName, folder: home + "/Library/Application Support/Transcript/Recordings",
                            notes: .init(enabled: true, folder: home + "/Meetings"))
+        // `S-13-settings-ai*`: one project for each choice of what agents read.
+        let ai = state.hasPrefix("S-13-settings-ai")
         let nordlykt = Project(name: "Nordlykt", folder: home + "/Projekt/Nordlykt/Inspelningar",
-                               notes: .init(enabled: true, folder: home + "/Projekt/Nordlykt", anonymizedOnly: true))
-        let study = Project(name: "Interview study", folder: home + "/Projekt/Intervjustudie")
+                               notes: .init(enabled: true, folder: home + "/Projekt/Nordlykt", anonymizedOnly: true),
+                               agents: .init(enabled: ai, anonymizedOnly: true))
+        let study = Project(name: "Interview study", folder: home + "/Projekt/Intervjustudie", agents: .init(enabled: ai, anonymizedOnly: false))
         let ekverken = Project(name: "Ekverken", folder: "/Volumes/Projekt SSD/Ekverken")
         let list: [Project] = switch state {
         case "S-12-settings-projects", "S-12-folder-change": [nordlykt, study, ekverken, mine]
+        case _ where state.hasPrefix("S-13-settings-ai"): [nordlykt, study, ekverken, mine]
         case "S-12-folder-missing": [ekverken, nordlykt, mine]
-        case "S-12-onboarding-files-two": [nordlykt, study, mine]
-        case _ where state.hasPrefix("S-12-") && !["S-12-onboarding-files", "S-12-settings-projects-one"].contains(state): [nordlykt, study, mine]
+        case _ where state.hasPrefix("S-12-") && state != "S-12-settings-projects-one": [nordlykt, study, mine]
         default: [mine]
         }
         var made = Projects(list[0])
         for project in list.dropFirst() { _ = try? made.add(name: project.name, folder: project.folder, notes: project.notes) }
-        // The onboarding board lists the new project last, as Add Project adds it; the current one is the default.
-        if state == "S-12-onboarding-files-two", let first = made.list.last { made.select(first.id) }
+        for project in list.dropFirst() {
+            if let id = made.list.first(where: { $0.name == project.name })?.id { made.setReach(id, to: project.agents.reach) }
+        }
+        // snap.sh's sample terms (or the state's own) are the current made-up project's: never the owner's list.
+        made.setVocabulary(made.currentID, to: ProjectStore.arguedVocabulary)
         ProjectStore.shared.show(made, gone: Set(made.list.filter { $0.name == "Ekverken" }.map(\.id)))
         let current = ProjectStore.shared.current
         model.folderChange = state == "S-12-folder-change"
@@ -56,6 +64,14 @@ enum Snapshot {
         model.draggingRow = dragging
         dropTarget = state == "S-12-drag-to-project" ? made.list.first { $0.name == "Interview study" }?.id : nil
         movingAt = state == "S-12-move-to-project" ? CGPoint(x: 300, y: 332) : nil
+        showLinks(state)
+    }
+    /// `*-connected` and `*-connect-app`: both Claude clients and Grok Build connected; `*-no-apps`: no AI app on this Mac, the sheet
+    /// open; else none connected. Never the owner's configs.
+    static func showLinks(_ state: String) {
+        let connected = state.hasSuffix("-connected") || state.hasSuffix("-connect-app"), none = state.hasSuffix("-no-apps")
+        ClaudeLinks.shared.show(connected: connected, claudeFound: !none)
+        ConnectApps.shared.show(connected: connected, none: none, open: state == "S-13-settings-ai-connect-app" || none)
     }
     /// The boards' made-up library (`S-7-*`), instead of the folder's: its groups, how far each item got, and rows drawn in the state
     /// the pointer, the keyboard or a window in the background would give them.
@@ -409,14 +425,18 @@ enum Snapshot {
     /// A board of the open transcript: `S-4-*`, the summary's `S-5-*`, and the reading boards of the other window sizes.
     static func reads(_ state: String) -> Bool { state.hasPrefix("S-4-") || ["S-10-small-transcript", "S-10-large-transcript", "S-10-small-speakers", "S-10-small-long-meeting",
                                                                                      "S-10-large-long-meeting", "S-5-no-summary",
-                                                                                     "S-5-summarizing", "S-5-summary-failed", "summary-no-ollama", "summary-no-model", "summary-ollama-stopped"].contains(state) }
+                                                                                     "S-5-summarizing", "S-5-summary-failed", "summary-no-ollama", "summary-no-model", "summary-ollama-stopped", "learn-from-edits",
+                                                                                     "suggested-fixes", "suggested-fixes-finding", "suggested-fixes-empty", "suggested-fixes-skipped",
+                                                                                     "find-in-transcript", "find-no-results", "find-long-meeting"].contains(state) }
     /// `AT=… STEP=togglePanel board.sh S-4-transcript`: Speakers has just been pressed and the machine hides.
     static let togglesSpeakers = ProcessInfo.processInfo.environment["APP_SNAPSHOT_STEP"] == "togglePanel"
     /// The line an own menu lights when it opens in a snapshot.
     /// The line lit in the first menu open; a second one (Move to Project's) lights its first line.
     static func menuLit(menu: String) -> Int? { menu == "Move to Project" && movingAt != nil ? 0 : library?.menuLit }
-    /// A board's open menu: "Share", or "Speaker <turn>" (`S-4-share-menu`, `S-4-speaker-menu`).
+    /// A board's open menu: "Share", "Project", or "Speaker <turn>" (`S-4-share-menu`, `S-12-switcher`, `S-4-speaker-menu`).
     static let opensMenu = NotificationCenter.default.publisher(for: .init("SnapshotOpensMenu"))
+    /// The project key's menu is open (`S-12-switcher`).
+    private static var projectOpen = false
     /// The boards' libraries, by board (`tool.sh source <board> markup`).
     static let boardLibraries: [String: Library] = {
         let min = 60.0, hour = 3600.0
@@ -492,12 +512,11 @@ enum Snapshot {
                 "S-1-first-run": Library(), "S-11-sample-waiting": sample,
                 "S-12-start-project": seven(nil, at: 0), "S-12-switcher": seven(nil, at: 0), "S-12-drag-to-project": seven(nil, at: 0),
                 "S-12-recording-project": seven(nil, at: 0, recording: true, running: .recording), "S-12-move-to-project": moving,
-                "S-12-folder-missing": Library(), "S-12-onboarding-files": Library(), "S-12-onboarding-files-two": Library(),
-                "S-11-welcome": Library(), "S-11-model": Library(), "S-11-model-english": Library(), "S-11-recording": Library(),
-                "S-11-recording-allowed": Library(), "S-11-recording-not-allowed": Library(), "S-11-summaries-no-ollama": Library(),
-                "S-11-summaries-no-model": Library(), "S-11-first-transcript": Library(), "S-11-first-transcript-ready": Library(),
-                "S-11-first-transcript-failed": Library(), "S-11-first-transcript-no-model": Library(), "S-11-start-downloading": Library(),
+                "S-12-folder-missing": Library(), "S-11-start-downloading": Library(),
                 "S-10-small-start": seven(nil, at: 0), "S-10-large-start": seven(nil, at: 0),
+                "S-1-microphone-off": seven(nil, at: 0), "S-1-microphone-restricted": seven(nil, at: 0), "S-1-no-microphone": seven(nil, at: 0),
+                "S-1-lid-closed": seven(nil, at: 0), "S-1-call-audio-off": seven(nil, at: 0), "S-1-disk-full": seven(nil, at: 0),
+                "S-1-no-sound": seven(nil, at: 0), "S-10-small-microphone-off": seven(nil, at: 0),
                 "S-7-lid-is-closed": seven(nil, at: 0), "call-audio-denied": seven(nil, at: 0), "S-2-recording": seven(nil, at: 0, recording: true, running: .recording),
                 "S-1-test-microphone": seven(nil, at: 0), "S-1-silent-microphone": seven(nil, at: 0), "S-2-waiting-for-permission": seven(nil, at: 0),
                 "S-2-silent": seven(nil, at: 0, recording: true, running: .recording),
@@ -514,6 +533,10 @@ enum Snapshot {
                 "S-3-drop-a-file": seven(nil, at: 0), "S-3-drop-several-files": seven(nil, at: 0), "S-3-drop-wrong-file": seven(nil, at: 0),
                 "S-3-transcribing": seven(.chosen, at: 0, recording: true, running: .transcribing(62)),
                 "S-10-small-transcribing": seven(.chosen, at: 0, recording: true, running: .transcribing(62)),
+                // #167: the context field empty and filled on a file ready, locked while it runs, and over a recording.
+                "context-empty": seven(.chosen, at: 0, recording: true), "context-filled": seven(.chosen, at: 0, recording: true),
+                "context-locked": seven(.chosen, at: 0, recording: true, running: .transcribing(62)),
+                "context-recording": seven(nil, at: 0, recording: true, running: .recording),
                 "S-7-keyboard-in-the-list": seven(.keyboard, at: 0), "S-7-rename": seven(.rename, at: 2), "S-7-row-menu": menu,
                 "S-7-long-library": Library(rows: longLibrary, chosen: 0), "S-7-long-library-the-end": Library(rows: longLibrary, chosen: 0, atEnd: true),
                 "library-1000": Library(rows: thousandRows),
@@ -541,9 +564,10 @@ enum Snapshot {
         if reads(state) {
             model.currentTime = ["S-4-five-speakers": 45, "S-4-eight-speakers": 57, "S-4-long-meeting": 1907, "S-4-long-meeting-scrolled-away": 1909,
                                  "S-4-long-meeting-long-turn": 1640, "S-4-long-meeting-summary": 0, "S-4-long-meeting-starred": 1909,
-                                 "S-10-small-long-meeting": 1907, "S-10-large-long-meeting": 1907][state] ?? 15
+                                 "S-10-small-long-meeting": 1907, "S-10-large-long-meeting": 1907, "find-long-meeting": 0][state] ?? 15
             // The long meeting plays, but not at its top; scrolled away, the owner's page starts at the boards' `lm`.
-            model.playing = state.contains("long-meeting") && state != "S-4-long-meeting-summary"
+            // Opened from a library result: not played yet.
+            model.playing = state.contains("long-meeting") && !["S-4-long-meeting-summary", "find-long-meeting"].contains(state)
             model.follow = Follow(away: ["S-4-long-meeting-scrolled-away": 135, "S-4-long-meeting-long-turn": 65][state], top: state == "S-4-long-meeting-summary")
             return true
         }
@@ -558,6 +582,9 @@ enum Snapshot {
     /// The failed search it shows, and the copy it shows at the check.
     static var searchError: Failure?
     static var anonymizedCopy: AnonymizedCopy?
+    /// The search's step it shows while finding, and where it shows the copy went.
+    static var searchProgress: Anonymizer.Progress?
+    static var savedCopy: AppModel.SavedCopy?
     /// The sample recording: tools/make-test-audio.sh's test meeting.
     static let audio = URL(fileURLWithPath: "/tmp/Transcribe-test/veckomote.m4a")
     /// How often Record and Stop pressed in snapshot mode (`APP_SNAPSHOT_CLICKS`).
@@ -899,7 +926,7 @@ enum Snapshot {
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             Instrument.writeTokens(to: "\(dir)/tokens.json")
             // The owner's last window size must not decide the shots or the layout check, and must not change for them.
-            if let main = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) {
+            if let main = mainWindow {
                 main.setFrameAutosaveName("")
                 // AppKit fits a window to its screen, and a board can be larger. This run quits after its shots.
                 let whole: @convention(block) (NSWindow, NSRect, NSScreen?) -> NSRect = { _, frame, _ in frame }
@@ -945,7 +972,7 @@ enum Snapshot {
                         continue
                     }
                     if let tab = settingsBoards[state] {
-                        let main = NSApp.windows.first { $0.canBecomeMain && !$0.isSheet }
+                        let main = mainWindow
                         let before = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
                         var arguments = before
                         arguments[CallAudio.key] = state.hasPrefix("S-")
@@ -977,15 +1004,31 @@ enum Snapshot {
                         settings.close()
                         continue
                     }
+                    if let step = Onboarding.Step.allCases.first(where: { OnboardingWindow.view(of: $0).snapshotStates.contains(state) }) {
+                        // Onboarding's own window (ADR 0004), opened by the main window as Get Model… opens it.
+                        onboarding(step, in: model)
+                        OnboardingWindow.view(of: step).snapshot(state, in: model)
+                        try? await Task.sleep(for: .seconds(1.2))
+                        guard let window = OnboardingWindow.window, window.isVisible else { print("SNAPSHOT no onboarding window for \(state)"); continue }
+                        if env["APP_SNAPSHOT_WALK"] != nil {
+                            print("SNAPSHOT walk \(ProcessInfo.processInfo.processIdentifier)")
+                            fflush(stdout)
+                            return
+                        }
+                        capture(to: "\(dir)/\(state)\(tag)-\(mode).png", window: window, probes: "onboarding")
+                        model.onboarding = nil
+                        try? await Task.sleep(for: .seconds(0.6))
+                        continue
+                    }
                     if model.anonymizing {
                         // Closed first, or the next state would keep this sheet with its step.
                         model.anonymizing = false
                         try? await Task.sleep(for: .seconds(0.5))
                     }
-                    let window = NSApp.windows.first { $0.canBecomeMain && !$0.isSheet }
-                    if model.editingSettings || model.testingMicrophone || model.onboarding != nil {
+                    let window = mainWindow
+                    if model.editingSettings || model.testingMicrophone {
                         // Closed first: the dialog gives focus to the search field as it goes, and the next state would show its ring.
-                        (model.editingSettings, model.testingMicrophone, model.onboarding) = (false, false, nil)
+                        (model.editingSettings, model.testingMicrophone) = (false, false)
                         try? await Task.sleep(for: .seconds(0.5))
                         window?.makeFirstResponder(focusBeforeSettings)
                     }
@@ -996,7 +1039,7 @@ enum Snapshot {
                     }
                     let focus = window?.firstResponder
                     show(state, in: model)
-                    if model.editingSettings || model.testingMicrophone || model.onboarding != nil { focusBeforeSettings = focus }
+                    if model.editingSettings || model.testingMicrophone { focusBeforeSettings = focus }
                     try? await Task.sleep(for: .seconds(0.8))
                     if let path = env["APP_SNAPSHOT_FEED"], mode == "light", model.recordingStarted != nil { await feed(path) }
                     if env["APP_SNAPSHOT_FEED"] != nil, mode == "light", reads(state) { await playing(model) }
@@ -1012,13 +1055,30 @@ enum Snapshot {
                         // Again: the new player may have reported its 0:00 since.
                         try? await Task.sleep(for: .seconds(0.5))
                     }
+                    if state == "S-12-switcher" || projectOpen {
+                        // The project key's menu (`S-12-switcher`), closed again in the state after it.
+                        projectOpen = state == "S-12-switcher"
+                        NotificationCenter.default.post(name: .init("SnapshotOpensMenu"), object: projectOpen ? "Project" : nil)
+                        try? await Task.sleep(for: .seconds(0.5))
+                    }
                     if reads(state) {
                         // The menu of the state before closes, and its focus goes nowhere; then the board's menu opens.
                         NotificationCenter.default.post(name: .init("SnapshotOpensMenu"), object: nil)
                         try? await Task.sleep(for: .seconds(0.3))
                         window?.makeFirstResponder(nil)
                         // A field that had the focus draws its words at rest only on the next update (its probe would be empty).
-                        try? await Task.sleep(for: .seconds(0.3))
+                        // On a busy Mac (board.sh's full run) the closing menu can hand the focus back later, to the title: the page must
+                        // stay at rest for the whole pause.
+                        var still = 0
+                        for _ in 0..<40 where still < 3 {
+                            if window?.firstResponder is NSTextView {
+                                window?.makeFirstResponder(nil)
+                                still = 0
+                            } else {
+                                still += 1
+                            }
+                            try? await Task.sleep(for: .seconds(0.1))
+                        }
                         if let menu = ["S-4-share-menu": "Share", "S-4-speaker-menu": "Speaker 1"][state] {
                             NotificationCenter.default.post(name: .init("SnapshotOpensMenu"), object: menu)
                             try? await Task.sleep(for: .seconds(0.5))
@@ -1042,7 +1102,10 @@ enum Snapshot {
                 }
             }
             if only == nil || only?.contains("settings") == true {
-                let main = NSApp.windows.first { $0.canBecomeMain && !$0.isSheet }
+                let main = mainWindow
+                // The plain tabs, whatever state ran last.
+                ClaudeLinks.shared.show(connected: false, claudeFound: true)
+                ConnectApps.shared.show(connected: false)
                 openSettings()
                 try? await Task.sleep(for: .seconds(1))
                 for mode in ["light", "dark"] {
@@ -1067,7 +1130,7 @@ enum Snapshot {
     /// `APP_SNAPSHOT_CLICKS=1`, state S-1-start: double-clicks Record, then Stop Recording, with mouse events through the app's event
     /// loop (`NSApp.currentEvent`, which the guard reads, is only set there), and prints how often each pressed (SPEC.md "Guards": `once`).
     private static func doubleClicks(_ model: AppModel) async {
-        guard let window = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }), let height = window.contentView?.frame.height else { return }
+        guard let window = mainWindow, let height = window.contentView?.frame.height else { return }
         func doubleClick(_ text: String) async -> Int {
             let before = presses
             guard let key = GridProbes.shared.texts.values.first(where: { $0.text == text && $0.window == "" && $0.width > 0 }) else { return -1 }
@@ -1090,8 +1153,46 @@ enum Snapshot {
         fflush(stdout)
     }
 
+    /// Made up, like every name in snapshot mode.
+    static let sampleContext = "Veckomöte med Alva Lindqvist och Malte från Nordlykt om budgeten för Granplattformen"
+
     /// snap.sh's made-up terms, kept before a state changes them.
     private static let sampleVocabulary = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["vocabulary"]
+
+    /// What keeps Record from starting on the S58 boards; every other state can record.
+    private static func recordFacts(_ state: String) -> RecordGate.Facts {
+        var facts = RecordGate.fine
+        switch state {
+        case "S-1-microphone-off", "S-10-small-microphone-off": facts.microphone = .denied
+        case "S-1-microphone-restricted": facts.microphone = .restricted
+        case "S-1-no-microphone": facts.inputs = 0
+        case "S-1-lid-closed": facts.builtInWithLidClosed = true
+        case "S-1-call-audio-off": (facts.callAudioOn, facts.callAudio) = (true, false)
+        case "S-1-disk-full": facts.freeBytes = 120_000_000
+        default: break
+        }
+        return facts
+    }
+
+    /// The main window: the first that can be main, not a sheet and not onboarding's.
+    private static var mainWindow: NSWindow? { NSApp.windows.first { $0.canBecomeMain && !$0.isSheet && $0 !== OnboardingWindow.window } }
+
+    /// A new user's run on `step`, on a new user's Mac: Swedish spoken, no speech model, macOS not asked, Ollama without its model,
+    /// one project. Each step's `snapshot(_:in:)` then sets its board's state (OnboardingWindow.swift).
+    private static func onboarding(_ step: Onboarding.Step, in model: AppModel) {
+        model.close()
+        (model.error, model.download, model.downloadLeft) = (nil, nil, nil)
+        modelMissing = true
+        model.thisMac = ThisMac(memory: 64 << 30, appleSilicon: true, freeDisk: 500_000_000_000)
+        (model.spokenLanguages, model.speechModelByHand) = (SpokenLanguages(["sv"]), nil)
+        (model.askingPermissions, model.recordingNotNow) = (false, false)
+        var facts = RecordGate.fine
+        (facts.microphone, facts.callAudio) = (.notAsked, nil)
+        model.recordFacts = facts
+        (model.summaries, model.summaryDownload) = (.noModel, nil)
+        showProjects("", in: model)
+        model.onboarding = AppModel.OnboardingRun(steps: Onboarding.steps(summariesReady: false), step: step)
+    }
 
     /// Sample data a person could make in the app: a short Swedish meeting with two speakers, one named.
     /// The sample audio is the test meeting from tools/make-test-audio.sh when it exists.
@@ -1109,10 +1210,10 @@ enum Snapshot {
         model.summarizingURL = nil
         model.phase = nil
         // The boards' 12:34, however long the run takes to its picture.
-        let recording = ["S-2-recording", "S-2-microphone-only", "S-2-silent", "S-10-small-recording", "S-10-large-recording", "S-12-recording-project"].contains(state)
+        let recording = ["S-2-recording", "S-2-microphone-only", "S-2-silent", "S-10-small-recording", "S-10-large-recording", "S-12-recording-project", "context-recording"].contains(state)
         recorded = recording && still ? 754 : nil
         silent = ["S-1-silent-microphone", "S-2-silent"].contains(state)
-        modelMissing = ["S-3-model-missing", "S-11-model", "S-11-model-english", "S-11-first-transcript-no-model", "S-11-sample-waiting"].contains(state)
+        modelMissing = ["S-3-model-missing", "S-11-sample-waiting"].contains(state)
         quiet = ["S-3-no-speech-found", "S-3-silent-recording"].contains(state)
         // A drag hovers over the start page; the dragged file itself is the system's.
         model.dropping = ["S-3-drop-a-file": .file, "S-3-drop-several-files": .several, "S-3-drop-wrong-file": .wrongType][state]
@@ -1121,13 +1222,10 @@ enum Snapshot {
         model.waitingForPermission = state == "S-2-waiting-for-permission"
         model.testingMicrophone = ["S-1-test-microphone", "S-1-silent-microphone"].contains(state)
         model.editingSettings = state == "S-1-settings"
-        // S48: onboarding's steps over the start page; no other state shows it. Its download, permissions and summaries as each board has them.
-        model.onboarding = state.hasPrefix("S-11-") ? ["welcome": .welcome, "model": .model, "recording": .recording, "summaries": .summaries,
-                                                       "first": .firstTranscript][state.split(separator: "-")[2]]
-                                                     : state.hasPrefix("S-12-onboarding") ? .files : nil
-        model.summaries = state.hasSuffix("-no-model") && state.contains("summaries") ? .noModel
-                        : state.hasPrefix("S-11-") || state.hasPrefix("S-12-onboarding") ? .noOllama : .ready
-        model.permissions = ["S-11-recording-allowed": (true, true), "S-11-recording-not-allowed": (true, false)][state]
+        model.editingContext = state == "context-recording"
+        if model.editingContext { model.context = sampleContext }
+        model.recordFacts = recordFacts(state)
+        model.heardNoSound = state == "S-1-no-sound"
         model.waitingSample = nil
         model.anonymizing = false
         model.arrived = false
@@ -1143,19 +1241,13 @@ enum Snapshot {
         let english = state == "S-3-another-language"
         (arguments["language"], arguments["whisperModel"]) = english ? ("en", "whisper-large-v3-turbo") : ("sv", "kb-whisper-large")
         // S47-D5: a new user on a Mac set to English starts where App.swift registers it.
-        if ["start-english-mac", "S-11-model-english"].contains(state) { (arguments["language"], arguments["whisperModel"]) = TranscriptionSettings.defaults(preferredLanguages: ["en-US"]) }
-        // Its board shows no vocabulary: a new user has none. Every other state has snap.sh's.
-        arguments["vocabulary"] = state == "S-11-model-english" ? "" : sampleVocabulary
+        if state == "start-english-mac" { (arguments["language"], arguments["whisperModel"]) = TranscriptionSettings.defaults(preferredLanguages: ["en-US"]) }
+        arguments["vocabulary"] = sampleVocabulary
         // S43-D8: Whisper Large v3, made-up: 42 % downloaded, stopped there (S47-D3), or chosen on a Mac with 4 GB. Every other state has a large made-up Mac.
         if state.hasPrefix("model-") { arguments["whisperModel"] = "whisper-large-v3" }
         model.download = switch state {
         case "model-downloading": ("whisper-large-v3", 0.42, nil)
         case "model-download-failed": ("whisper-large-v3", 0.42, "The network connection was lost.")
-        case "S-11-recording", "S-11-recording-allowed", "S-11-recording-not-allowed", "S-12-onboarding-files", "S-12-onboarding-files-two":
-            ("kb-whisper-large", 0.12, nil)
-        case "S-11-summaries-no-ollama", "S-11-summaries-no-model": ("kb-whisper-large", 0.24, nil)
-        case "S-11-first-transcript": ("kb-whisper-large", 0.61, nil)
-        case "S-11-first-transcript-failed": ("kb-whisper-large", 0.61, "The network connection was lost.")
         case "S-11-start-downloading", "S-11-sample-waiting": ("kb-whisper-large", 0.42, nil)
         default: nil
         }
@@ -1184,7 +1276,7 @@ enum Snapshot {
             model.error = .callAudioRefused
         case "S-7-a-part-is-missing", "S-3-file-ready", "S-10-small-file-ready", "S-10-large-file-ready",
              "S-3-file-settings", "S-3-another-language", "S-3-file-from-finder", "S-3-playing-the-file",
-             "S-3-transcribing", "S-10-small-transcribing",
+             "S-3-transcribing", "S-10-small-transcribing", "context-empty", "context-filled", "context-locked",
              "S-3-file-unreadable", "S-3-model-missing", "S-3-no-speech-found", "S-3-silent-recording", "model-downloading", "model-download-failed", "model-does-not-fit",
              "S-11-sample-waiting":
             // A board's file is a recording in the library, or one opened from Downloads; its length the boards' 12:34.
@@ -1206,7 +1298,8 @@ enum Snapshot {
             model.turns = []
             model.noSpeech = state == "S-3-no-speech-found"
             // The boards' made-up run: 62 %.
-            if ["S-3-transcribing", "S-10-small-transcribing"].contains(state) {
+            if ["context-filled", "context-locked"].contains(state) { model.context = sampleContext }
+            if ["S-3-transcribing", "S-10-small-transcribing", "context-locked"].contains(state) {
                 model.busy = true
                 model.transcribing = true
                 model.phase = .transcribing(62)
@@ -1222,10 +1315,11 @@ enum Snapshot {
                 model.showingSpeakers = true
                 model.arrived = true
             }
-        case "S-4-transcript", "S-4-starred-only", "S-4-no-starred-turns", "S-4-editing-a-turn", "S-4-speaker-menu", "S-4-share-menu",
+        case "S-4-transcript", "S-4-starred-only", "S-4-no-starred-turns", "S-4-editing-a-turn", "learn-from-edits", "suggested-fixes", "suggested-fixes-finding", "suggested-fixes-empty", "suggested-fixes-skipped", "S-4-speaker-menu", "S-4-share-menu",
              "S-4-five-speakers", "S-4-eight-speakers", "S-4-speakers-hidden", "S-10-small-transcript", "S-10-large-transcript", "S-10-small-speakers",
              "S-5-no-summary", "S-5-summarizing", "S-5-summary-failed", "summary-no-ollama", "summary-no-model", "summary-ollama-stopped", "S-4-long-meeting", "S-4-long-meeting-scrolled-away",
-             "S-4-long-meeting-long-turn", "S-4-long-meeting-summary", "S-4-long-meeting-starred", "S-10-small-long-meeting", "S-10-large-long-meeting":
+             "S-4-long-meeting-long-turn", "S-4-long-meeting-summary", "S-4-long-meeting-starred", "S-10-small-long-meeting", "S-10-large-long-meeting",
+             "find-in-transcript", "find-no-results", "find-long-meeting":
             // The boards' meeting (`TURNS` in `tool.sh source S-4-transcript logic`), 44 s long, stopped at 0:15, saved and opened again.
             var turns = [
                 Turn(speaker: "Speaker 1", start: 0, text: "Hej allihop och välkomna till veckomötet. Vi har två punkter i dag: budgeten och lanseringen i mars."),
@@ -1246,6 +1340,17 @@ enum Snapshot {
                 turns = said.map { Turn(speaker: "Speaker \($0.0)", start: Double($0.1), text: $0.2) }
             }
             if state == "S-4-starred-only" { (turns[1].starred, turns[3].starred) = (true, true) }
+            // A made-up name, misheard twice; the owner writes it right in the first turn below.
+            if state == "learn-from-edits" {
+                turns[0].text = "Hej allihop och välkomna till veckomötet. Vi har två punkter i dag: budgeten och tall mora i mars."
+                turns[3].text = "Senast på fredag, om jag får siffrorna från tall mora i morgon."
+            }
+            // #168: made-up terms misheard; the local model's pairs, as the guard kept them.
+            if state == "suggested-fixes" {
+                turns[0].text = "Hej allihop och välkomna till veckomötet. Vi har två punkter i dag: budgeten och nordlyckt i mars."
+                turns[1].text = "Tack Alva. Jag kan börja med budgeten. Den är nästan klar, men vi saknar siffrorna från gran plattformen."
+                turns[3].text = "Senast på fredag, om nordlyckt får siffrorna i morgon."
+            }
             let long = state.contains("long-meeting"), title = long ? "Produktråd" : "Veckomöte"
             if long {
                 turns = longMeeting.split(separator: "\n").map { line in
@@ -1275,11 +1380,40 @@ enum Snapshot {
             model.starredOnly = ["S-4-starred-only", "S-4-no-starred-turns", "S-4-long-meeting-starred"].contains(state)
             model.showingSpeakers = !["S-4-speakers-hidden", "S-10-small-transcript", "S-10-small-long-meeting"].contains(state) && !togglesSpeakers
             if state == "S-5-summarizing" { model.summarizingURL = model.markdownURL }
+            if state == "learn-from-edits" {
+                model.edit(at: 0, from: turns[0].text, to: turns[0].text.replacingOccurrences(of: "tall mora i mars", with: "Tallmora i mars"),
+                           undoManager: nil)
+            }
+            if let url = model.markdownURL {
+                switch state {
+                case "suggested-fixes":
+                    model.fixes[url] = .found([SuggestedFix(heard: "nordlyckt", term: "Nordlykt", turns: [0, 3]),
+                                               SuggestedFix(heard: "gran plattformen", term: "Granplattformen", turns: [1])])
+                case "suggested-fixes-finding": model.fixes[url] = .finding(0)
+                case "suggested-fixes-empty": model.fixes[url] = .found([])
+                case "suggested-fixes-skipped": model.fixes[url] = .skipped(Failure.ollamaStopped(app: true))
+                // Every other state shows none, whichever state came before it in this run.
+                default: model.fixes[url] = nil
+                }
+            }
+            model.reviewingFixes = ["suggested-fixes", "suggested-fixes-finding", "suggested-fixes-empty"].contains(state)
             // S47-D4: the three reasons a summary cannot be written, each with its fix.
             model.summaryError = ["S-5-summary-failed": Failure.ollamaStopped(app: false), "summary-no-ollama": Failure.ollamaMissing,
                                   "summary-no-model": Failure.summaryModelMissing("gemma4:12b"),
                                   "summary-ollama-stopped": Failure.ollamaStopped(app: true)][state]
-        case "anonymize", "anonymize-check", "anonymize-error", "anonymized":
+            // Find in Transcript: two matches, the second current; none; and a long meeting opened from a library result, at its match.
+            switch state {
+            case "find-in-transcript":
+                model.startFind()
+                model.findText = "budgeten"
+                model.findStep(1)
+            case "find-no-results":
+                model.startFind()
+                model.findText = "offert"
+            case "find-long-meeting": model.find("budgeten")
+            default: break
+            }
+        case "anonymize", "anonymize-finding", "anonymize-check", "anonymize-error", "anonymize-saved", "anonymized":
             // An invented adviser call in the library: five people, a company and a place (not replaced), a genitive and two numbers.
             let turns = [
                 Turn(speaker: "Johan", start: 0, text: "Hej och välkommen till Fyrbo, jag heter Johan Lindqvist."),
@@ -1304,7 +1438,16 @@ enum Snapshot {
             Snapshot.anonymizedCopy = state == "anonymize-check" ? copy : nil
             Snapshot.searchError = state == "anonymize-error" ? Failure.ollamaStopped(app: false) : nil
             // After a failed search, the speakers.
-            Snapshot.people = state == "anonymize-error" ? Anonymizer.labeled(model.knownPeople, in: model.detectionText) : people
+            Snapshot.people = state == "anonymize-error" ? Anonymizer.labeled(model.knownPeople, in: model.detectionText)
+                            : state == "anonymize-finding" ? nil : people
+            // A long call's second part of three.
+            Snapshot.searchProgress = state == "anonymize-finding" ? .init(done: 1, parts: 3) : nil
+            Snapshot.savedCopy = nil
+            if state == "anonymize-saved", let copy, model.write(copy) {
+                // The copy and the note written to the sample notes folder.
+                Snapshot.savedCopy = model.savedCopy
+                model.select(model.savedCopy?.id)
+            }
             if state != "anonymized" {
                 model.anonymizing = true
             } else if let copy {
@@ -1375,7 +1518,7 @@ enum Snapshot {
 
     /// Puts the cursor in a turn's text, as a click would. The field is found by the turn's text.
     private static func focusTurn(_ index: Int, of model: AppModel) {
-        guard let window = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }),
+        guard let window = mainWindow,
               model.turns.indices.contains(index) else { return }
         let field = window.contentView.flatMap { InPlaceField.field(showing: model.turns[index].text, in: $0) }
         window.makeFirstResponder(field)
@@ -1389,7 +1532,7 @@ enum Snapshot {
 
     /// The list has its new results: lay out and draw the window now and keep the time (`APP_SNAPSHOT_TYPE`).
     static func listDrawn() {
-        guard listTimes != nil, let window = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) else { return }
+        guard listTimes != nil, let window = mainWindow else { return }
         let start = CACurrentMediaTime()
         window.contentView?.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
@@ -1408,7 +1551,7 @@ enum Snapshot {
             item.searchText = item.spokenFolded
             return item
         }
-        guard let window = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) else { return }
+        guard let window = mainWindow else { return }
         var keys: [Double] = []
         listTimes = []
         for _ in 0..<3 {
@@ -1448,7 +1591,7 @@ enum Snapshot {
         @discardableResult
         func run(name: String = "SCROLL", quiet: Bool = false) async -> Int {
             func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
-            let window = NSApp.windows.first { $0.canBecomeMain && !$0.isSheet }
+            let window = mainWindow
             scroller = window?.contentView.map(all)?.compactMap { $0 as? NSScrollView }.max { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }
             guard let view = scroller else { print("SCROLL no scroll view"); return -1 }
             let link = view.displayLink(target: self, selector: #selector(tick))
@@ -1485,7 +1628,7 @@ enum Snapshot {
         // Another app can hide this one while snapshots run (computer use hides
         // apps it does not control). Hidden windows cannot be captured.
         if NSApp.isHidden { NSApp.unhideWithoutActivation() }
-        guard let window = window ?? NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet }) else {
+        guard let window = window ?? mainWindow else {
             print("SNAPSHOT no window")
             return
         }

@@ -556,8 +556,9 @@ struct MenusSheet: View {
 }
 
 /// What tools/walk.swift opens, reads and closes by keyboard: a menu, a dialog and an alert over a page of kinds. Snapshot state "layers".
+/// Also onboarding's kinds (V5), which no 1:1 sheet has yet: the choice of several and the mini key.
 struct LayersSheet: View {
-    static let size = CGSize(width: 720, height: 520)
+    static let size = CGSize(width: 720, height: 600)
     @State private var menu = false
     @State private var dialog = false
     @State private var alert = false
@@ -568,6 +569,7 @@ struct LayersSheet: View {
     @State private var model = "Large"
     @State private var position = 22.0
     @State private var starred = false
+    @State private var spoken: Set<String> = ["sv", "en"]
     /// What was done, for the walk.
     @State private var did: [String] = []
 
@@ -595,6 +597,19 @@ struct LayersSheet: View {
             KeyPicker("Model", selection: $model, options: [.init("Large", "Large")])
             SeekRuler("Position", value: $position, length: 44) { "\(Int($0)) of 44 seconds" }.frame(width: 300)
             Toggle(isOn: $starred) { KeyLabel("Starred") }.toggleStyle(.latch())
+            HStack(alignment: .top, spacing: 24) {
+                Choices("Languages in your meetings", selection: $spoken, options: [
+                    .init("Swedish", "sv"), .init("English", "en"), .init("Norwegian", "no"), .init("Danish", "da"), .init("Finnish", "fi"),
+                    .init("German", "de"), .init("Other", "other"),
+                ])
+                .frame(width: 360, alignment: .leading)
+                HStack(spacing: 2) {
+                    Typeset("KB-Whisper Large", .label, Instrument.ink)
+                    Button { did.append("About") } label: { Typeset("i", .group, Instrument.ink2) }
+                        .buttonStyle(.key(.mini, square: true))
+                        .accessibilityLabel("About KB-Whisper Large")
+                }
+            }
             Typeset("Done: " + did.joined(separator: " "), .body, Instrument.ink)
         }
         .padding(40)
@@ -667,8 +682,8 @@ struct DrawingsSheet: View {
             display(736, 300) { waves(736, at: Self.second) }.place(24, 24, 736, 300)
             display(472, 300) { waves(472, at: Self.later) }.place(784, 24, 472, 300)
             display(480, 258) {
-                GrilleView(past: [], time: Self.second).place(24, 20)
-                GrilleView(past: Self.past(Grille.step, Grille.reach, 0, 6), time: Self.later).place(262, 20)
+                GrilleView(past: []).place(24, 20)
+                GrilleView(past: Self.past(Grille.step, Grille.reach, 0, 6)).place(262, 20)
             }
             .place(24, 348, 480, 258)
             display(308, 110) {
@@ -751,7 +766,7 @@ extension Instrument {
     private static var colors: [String: Color] {
         [
             "plate": plate, "ink": ink, "ink2": ink2, "quiet": quiet, "sheet": sheet, "blue": blue, "hi": hi, "one": one,
-            "two": two, "s": s, "lip": lip, "line": line, "edge": edge, "lampOff": lampOff, "lamp": lamp, "tick": tick,
+            "two": two, "s": s, "lip": lip, "line": line, "edge": edge, "lampOff": lampOff, "lamp": lamp, "ready": ready, "haze": haze, "tick": tick,
             "tickLip": tickLip, "track": track, "onInk": onInk, "onCo": onCo, "veil": veil, "gi": gi, "gd": gd, "gc": gc,
             "gb": gb, "gt": gt, "pe": pe, "ps": ps, "lip2": lip2, "dl": dl, "perf": perf, "hole": hole, "holeLip": holeLip,
             "warn": warn, "mh": mh, "ml": ml, "y1": y1, "y2": y2, "y3": y3, "y4": y4, "disabledInk": disabledInk,
@@ -811,7 +826,7 @@ extension Instrument {
             "printedSmallWindow": .printedSmallWindow, "time": .time, "share": .share, "label": .label,
             "group": .group, "new": .new, "tape": .tape, "tapeKept": .tapeKept,
             "tapeKey": .tapeKey, "fileKind": .fileKind, "fileCount": .fileCount, "body": .body, "bodyDigits": .bodyDigits, "lead": .lead,
-            "said": .said, "summary": .summary, "note": .note, "sheetNote": .sheetNote,
+            "said": .said, "recording": .recording, "summary": .summary, "note": .note, "sheetNote": .sheetNote,
             "caption": .caption, "fileName": .fileName, "code": .code, "row": .row, "rowChosen": .rowChosen, "rowFound": .rowFound,
             "rowDetail": .rowDetail, "rowDetailFound": .rowDetailFound, "minute": .minute,
         ]

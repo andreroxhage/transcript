@@ -22,16 +22,20 @@ It is made for conversations you can't send to a cloud service: client meetings,
 
 ## Privacy
 
-Your audio and transcripts never leave your Mac. Transcript goes online only to download its models from Hugging Face the first time
-it needs them: the speech model you pick, a voice detector and the speaker models. Those downloads send nothing about you or your audio.
-Summaries go to Ollama, which runs on your Mac too.
+Your audio and transcripts stay on your Mac unless you let an online AI app read them. Transcript goes online only to download
+its models from Hugging Face the first time it needs them: the speech model you pick, a voice detector and the speaker models. Those downloads send nothing about you or your audio.
+Summaries go to Ollama, which runs on your Mac too. If you download a summary model from the first launch, Ollama fetches it
+from its own library.
+
+If you connect an AI app, it reads only the projects you allow. An online AI app sends what it reads to its model; a local one,
+such as LM Studio, keeps it on your Mac.
 
 ## What you need
 
 - A Mac with Apple silicon (M1 or later).
 - macOS 26 or later.
 - About 4 GB of free disk space for the models (1.6 to 3.1 GB, depending on the speech model).
-- For summaries only: [Ollama](https://ollama.com) and a model in it.
+- For summaries only: [Ollama](https://ollama.com). The first launch can download a summary model for you.
 
 ## Install
 
@@ -46,6 +50,20 @@ You do this once. Transcript is signed but not notarized by Apple, which is why 
 
 The first time it starts, Transcript walks you through a few steps and downloads the speech model you pick. To see what it does
 before you record anything, choose **Try a Sample**.
+
+## Use it with an AI app
+
+An AI app that speaks MCP can search and read your transcripts. Transcript runs as its local MCP server, on your Mac. Choose
+**Transcript › Connect App…**. It lists the AI apps on your Mac that Transcript connects with one click. Then pick what each
+project lets AI apps read: Off, Anonymized or All.
+
+| App | How to connect |
+|---|---|
+| ChatGPT, Claude Code, Claude Desktop, Cline, Devin Desktop (Windsurf), Grok Build (Cursor), LM Studio, VS Code (Copilot) | Connect |
+| Any other app that runs a local MCP server, such as Zed, Goose or Raycast | Copy Setup, and paste it into the app's MCP settings |
+
+Connect changes only Transcript's own entry in the app's settings file and keeps a backup of the file. An app that only reaches
+servers on the internet can't connect: Transcript doesn't put your transcripts online.
 
 ## Build it yourself
 

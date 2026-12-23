@@ -16,6 +16,61 @@ extension GraphicsContext {
         guard let (picture, place) = dotPicture(inks, in: size, scale: scale, environment: environment) else { return }
         draw(Image(decorative: picture, scale: environment.displayScale), in: place)
     }
+
+    /// The bloom round a grille's light (`Grille.Haze`), stretched from its cells.
+    fileprivate func fill(_ haze: Grille.Haze, with color: Color) {
+        guard let picture = glowPicture(haze, color: color, environment: environment) else { return }
+        draw(Image(decorative: picture, scale: 1).interpolation(.high).resizable(),
+             in: CGRect(x: 0, y: 0, width: Double(haze.columns) * haze.cell, height: Double(haze.rows) * haze.cell))
+    }
+}
+
+extension GraphicsContext {
+    /// The display's face as the launch film's perforated plate (`Plate`), over the glass in `box`: a cool light from the top
+    /// centre that fades down, and the holes with their light lip. Drawn with the opening, once for a size.
+    func perforate(_ box: CGRect, corner: CGFloat) {
+        fill(Path(box), with: .linearGradient(Gradient(colors: [Instrument.plateLight, Instrument.plateLight.opacity(0)]),
+                                               startPoint: CGPoint(x: box.midX, y: box.minY), endPoint: CGPoint(x: box.midX, y: box.minY + box.height * 0.7)))
+        fill(Path(box), with: .radialGradient(Gradient(colors: [Instrument.plateLight, Instrument.plateLight.opacity(0)]),
+                                               center: CGPoint(x: box.midX, y: box.minY), startRadius: 0, endRadius: box.width * 0.55))
+        let plate = Plate(width: box.width, height: box.height, corner: corner)
+        var moved = self
+        moved.translateBy(x: box.minX, y: box.minY)
+        moved.fill([(plate.rim, Instrument.plateLip, 1), (plate.dark, Instrument.plateHole, 1)], in: CGSize(width: box.width, height: box.height))
+    }
+}
+
+/// A grille's lit holes as the launch film's plate shows them, lit from behind: a coral disc inside each hole with a soft edge, a
+/// graded pale core in the brightest (`Grille.light`), each in its own dark bore over its lip (`Grille.veil`) with a little of its
+/// light in the bore (`Grille.halo`). The metal between the holes stays as it is. Each dot's own share of its ink is its brightness.
+private func holeLight(_ lit: [InkDot], in grille: Grille) -> [Ink] {
+    let (edge, core, rim) = Grille.light(lit)
+    return [(grille.veil(edge), Instrument.grilleHole, 1), (grille.halo(edge), Instrument.grilleEdge, 1), (rim, Instrument.grilleEdge, 1),
+            (Grille.over(edge), Instrument.grilleEdge, 1), (core, Instrument.grilleCore, 1)]
+}
+
+/// `Grille.Haze` as a picture of one pixel a cell in `color`; nil when it is dark.
+private func glowPicture(_ haze: Grille.Haze, color: Color, environment: EnvironmentValues) -> CGImage? {
+    guard haze.values.contains(where: { $0 > 0.004 }),
+          let c = color.resolve(in: environment).cgColor.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent, options: nil)?.components,
+          c.count == 4,
+          let cg = CGContext(data: nil, width: haze.columns, height: haze.rows, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+          let data = cg.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+    let row = cg.bytesPerRow, (red, green, blue, alpha) = (c[0], c[1], c[2], c[3])
+    haze.values.withUnsafeBufferPointer { values in
+        for j in 0..<haze.rows {
+            for i in 0..<haze.columns {
+                // The bitmap starts clear: most of it stays so.
+                let value = values[j * haze.columns + i]
+                guard value > 0 else { continue }
+                let a = alpha * value, pixel = data + j * row + i * 4
+                // Premultiplied, in the bitmap's order: blue, green, red, alpha.
+                (pixel[0], pixel[1], pixel[2], pixel[3]) = (UInt8(blue * a * 255), UInt8(green * a * 255), UInt8(red * a * 255), UInt8(a * 255))
+            }
+        }
+    }
+    return cg.makeImage()
 }
 
 /// The dots as a picture of whole pixels, and where it goes in `size`; nil without dots.
@@ -44,19 +99,25 @@ private func dotPicture(_ inks: [Ink], in size: CGSize, scale: CGFloat, environm
         guard let c = resolved.cgColor.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent, options: nil)?.components,
               c.count == 4 else { continue }
         // Premultiplied, in the bitmap's order: blue, green, red.
-        let (alpha, color) = (Float(c[3]), [Float(c[2] * c[3]), Float(c[1] * c[3]), Float(c[0] * c[3])])
-        for dot in ink.dots {
-            let (x, y) = (dot.x * k, dot.y * k)
+        let (alpha, blue, green, red) = (Float(c[3]), Float(c[2] * c[3]), Float(c[1] * c[3]), Float(c[0] * c[3]))
+        for dot in ink.dots where dot.a > 0 {
+            let share = Float(min(1, dot.a)), (x, y) = (dot.x * k, dot.y * k)
             let mask = DotMask.of(rx: dot.rx * k, ry: dot.ry * k, x: x, y: y)
             let left = Int(x.rounded(.down)) - mask.size / 2 - x0, top = Int(y.rounded(.down)) - mask.size / 2 - y0
-            for my in stride(from: max(0, -top), to: min(mask.size, height - top), by: 1) {
-                let line = data + (top + my) * row
-                for mx in stride(from: max(0, -left), to: min(mask.size, width - left), by: 1) {
-                    let cover = mask.alpha[my * mask.size + mx]
-                    guard cover > 0 else { continue }
-                    let a = alpha * Float(cover) / 255, keep = 1 - a, pixel = line + (left + mx) * 4
-                    for i in 0..<3 { pixel[i] = UInt8(min(255, (color[i] * Float(cover) + Float(pixel[i]) * keep).rounded())) }
-                    pixel[3] = UInt8(min(255, (a * 255 + Float(pixel[3]) * keep).rounded()))
+            let (mx0, mx1) = (max(0, -left), min(mask.size, width - left))
+            guard mx0 < mx1 else { continue }
+            mask.alpha.withUnsafeBufferPointer { covers in
+                for my in stride(from: max(0, -top), to: min(mask.size, height - top), by: 1) {
+                    let line = data + (top + my) * row + left * 4, from = my * mask.size
+                    for mx in mx0..<mx1 {
+                        let cover = covers[from + mx]
+                        guard cover > 0 else { continue }
+                        let shown = Float(cover) * share, a = alpha * shown / 255, keep = 1 - a, pixel = line + mx * 4
+                        pixel[0] = UInt8(min(255, (blue * shown + Float(pixel[0]) * keep).rounded()))
+                        pixel[1] = UInt8(min(255, (green * shown + Float(pixel[1]) * keep).rounded()))
+                        pixel[2] = UInt8(min(255, (red * shown + Float(pixel[2]) * keep).rounded()))
+                        pixel[3] = UInt8(min(255, (a * 255 + Float(pixel[3]) * keep).rounded()))
+                    }
                 }
             }
         }
@@ -71,6 +132,17 @@ private struct LiveDots: NSViewRepresentable {
     /// Nil: drawn once, standing.
     let start: Date?
     let inks: (_ size: CGSize, _ time: Double) -> [Ink]
+    /// A grille's lit holes (`Grille.voice`, `Grille.wake`): drawn as `holeLight`, with their bloom (`Grille.Haze`; `fine` when every
+    /// hole may light).
+    var lit: ((_ time: Double) -> [InkDot])?
+    var grille: Grille?
+    var fine = false
+
+    init(start: Date?, inks: @escaping (_ size: CGSize, _ time: Double) -> [Ink]) { (self.start, self.inks) = (start, inks) }
+
+    init(start: Date?, grille: Grille, fine: Bool, lit: @escaping (_ time: Double) -> [InkDot]) {
+        (self.start, self.inks, self.grille, self.fine, self.lit) = (start, { _, _ in [] }, grille, fine, lit)
+    }
 
     func makeNSView(context: Context) -> Sheet { Sheet() }
 
@@ -82,12 +154,14 @@ private struct LiveDots: NSViewRepresentable {
         private var live: LiveDots?
         private var environment = EnvironmentValues()
         private var link: CADisplayLink?
-        private let dots = CALayer()
+        private let dots = CALayer(), glow = CALayer()
 
         init() {
             super.init(frame: .zero)
             wantsLayer = true
             layer?.addSublayer(dots)
+            glow.magnificationFilter = .linear
+            layer?.addSublayer(glow)
         }
 
         required init?(coder: NSCoder) { nil }
@@ -128,15 +202,28 @@ private struct LiveDots: NSViewRepresentable {
         private func draw() {
             guard let live, bounds.width > 0 else { return }
             let still = live.start == nil || Snapshot.still || environment.accessibilityReduceMotion
-            let inks = live.inks(bounds.size, still ? SampleVoice.second : Date.now.timeIntervalSince(live.start ?? .now))
+            let time = still ? SampleVoice.second : Date.now.timeIntervalSince(live.start ?? .now)
+            let lit = live.lit?(time) ?? [], inks = live.grille.map { holeLight(lit, in: $0) } ?? live.inks(bounds.size, time)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             defer { CATransaction.commit() }
+            if lit.isEmpty {
+                glow.contents = nil
+            } else {
+                let (width, height) = (Double(bounds.width), Double(bounds.height))
+                show(live.fine ? .fine(of: lit, width: width, height: height) : Grille.Haze(of: lit, width: width, height: height), Instrument.grilleGlow, in: glow)
+            }
             guard let (picture, place) = dotPicture(inks, in: bounds.size, scale: 1, environment: environment) else { return dots.contents = nil }
             dots.contents = picture
             dots.contentsScale = environment.displayScale
             // The layer's y runs up, the picture's down.
             dots.frame = CGRect(x: place.minX, y: bounds.height - place.maxY, width: place.width, height: place.height)
+        }
+
+        private func show(_ haze: Grille.Haze, _ color: Color, in layer: CALayer) {
+            let (width, height) = (Double(haze.columns) * haze.cell, Double(haze.rows) * haze.cell)
+            layer.contents = glowPicture(haze, color: color, environment: environment)
+            layer.frame = CGRect(x: 0, y: bounds.height - height, width: width, height: height)
         }
     }
 }
@@ -146,13 +233,14 @@ private struct DotMask {
     let size: Int
     let alpha: [UInt8]
 
-    private static var drawn: [[Int]: DotMask] = [:]
+    private struct Key: Hashable { let rx, ry, x, y: Int }
+    private static var drawn: [Key: DotMask] = [:]
 
     /// The ellipse of radii `rx`, `ry` pixels around `x`, `y`; its top left at the pixel under `x`, `y` less half `size`.
     static func of(rx: Double, ry: Double, x: Double, y: Double) -> DotMask {
         let eighth = { (v: Double) in Int((v * 8).rounded()) }
         let (fx, fy) = (eighth(x - x.rounded(.down)), eighth(y - y.rounded(.down)))
-        let key = [eighth(rx), eighth(ry), fx, fy]
+        let key = Key(rx: eighth(rx), ry: eighth(ry), x: fx, y: fy)
         if let mask = drawn[key] { return mask }
         let size = 2 * Int(max(rx, ry).rounded(.up)) + 4
         var alpha = [UInt8](repeating: 0, count: size * size)
@@ -163,7 +251,7 @@ private struct DotMask {
             cg.translateBy(x: 0, y: CGFloat(size))
             cg.scaleBy(x: 1, y: -1)
             let (cx, cy) = (Double(size / 2) + Double(fx) / 8, Double(size / 2) + Double(fy) / 8)
-            let (w, h) = (Double(key[0]) / 8, Double(key[1]) / 8)
+            let (w, h) = (Double(key.rx) / 8, Double(key.ry) / 8)
             cg.fillEllipse(in: CGRect(x: cx - w, y: cy - h, width: 2 * w, height: 2 * h))
         }
         let mask = DotMask(size: size, alpha: alpha)
@@ -194,19 +282,36 @@ struct WavesView: View {
     }
 }
 
-/// The waves while recording since `start`: the microphone's loudness now, and the call's with `call` (`Microphone.loudness`).
-struct LiveWaves: View {
+/// The waves while recording since `start`, as the launch film's talking wave: the display's plate lit from behind through its own
+/// holes (`Waves.holes`), the microphone's loudness now in coral and the call's with `call` in blue (`Microphone.loudness`). As large
+/// as the display, so the holes are the plate's (`perforate`).
+struct LivePlate: View {
     let start: Date
     let call: Bool
+    /// The plate of the last size: its holes do not change while recording.
+    private static var plate: Plate?
 
     var body: some View {
         LiveDots(start: start) { size, time in
             let mic = Microphone.shared
-            return WavesView.inks(size, mic: mic.loudness(call: false)[0], call: call ? mic.loudness(call: true)[0] : nil, time: time, gap: 5)
+            let plate = Self.plate.flatMap { $0.width == size.width && $0.height == size.height ? $0 : nil }
+                ?? Plate(width: size.width, height: size.height, corner: 30) // grid: ok the display's corner, as `Opening` cuts it
+            Self.plate = plate
+            let lit = Waves.holes(in: plate, mic: mic.loudness(call: false)[0], call: call ? mic.loudness(call: true)[0] : nil, time: time)
+            return plateLight(lit.mic, edge: Instrument.grilleEdge, core: Instrument.plateCore, glow: Instrument.grilleGlow)
+                + plateLight(lit.call, edge: Instrument.gb, core: Instrument.callCore, glow: Instrument.gb)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
+}
+
+/// The plate's lit holes as the grille's (`holeLight`): a disc inside each hole with a soft edge and a graded pale core (`Grille.light`),
+/// a little light in its bore and escaping round it (`Plate.halo`). The plate's holes are dark already, so no veil.
+private func plateLight(_ lit: [InkDot], edge: Color, core: Color, glow: Color) -> [Ink] {
+    guard !lit.isEmpty else { return [] }
+    let (shown, cores, rim) = Grille.light(lit)
+    return [(Plate.halo(shown), glow, 1), (rim, edge, 1), (Plate.over(shown), edge, 1), (cores, core, 1)]
 }
 
 /// Test Microphone's meter, `height` (48 or 24) high. `columns`: `Meter`'s, left to right. The board's svg is 360 units stretched to its
@@ -227,38 +332,79 @@ struct MeterView: View {
     }
 }
 
-/// The microphone's grille, 194 × 218 pt as on the boards; the microphone scales it. `past`: `Loudness.values` each `Grille.step`.
-/// `since`: recording since then, the microphone's own loudness in place of `past`.
+/// The microphone's grille, 194 × 218 pt as on the boards; the microphone scales it. `past`: the last second's loudness, each
+/// `Grille.step` (`Grille.voice`). `since`: recording since then, the microphone's own loudness in place of `past`. `whole`: as
+/// large as the microphone's head, 216 × 238 pt, its holes out to the edge (owner, 2026-12-16). `wakes`: the start page's, which
+/// lights up once just after launch.
+/// `holes`: false for only the light, drawn over the microphone's sheen (`Holes` under it), since the light comes from behind the metal.
 struct GrilleView: View {
     let past: [Double]
-    let time: Double
     var since: Date?
+    var whole = false
+    var wakes = false
+    var holes = true
     static let grille = Grille(width: 194, height: 218) // grid: ok the board's grille
+    static let head = Grille(width: 216, height: 238) // grid: ok the microphone's head
+    /// Once a launch: a return to the start page stays still.
+    private static var woke = false
+    /// Lighting up since then; nil once it is dark again, so its display link stops.
+    @State private var waking: Date?
+    @Environment(\.frozenAt) private var frozenAt
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let grille = whole ? Self.head : Self.grille, dark = scheme == .dark
         Group {
             if let since {
-                LiveDots(start: since) { _, time in
-                    [(Self.grille.lit(past: Microphone.shared.loudness(call: false, step: Grille.step, count: Grille.reach), time: time), Instrument.gc, 1)]
+                // Only the voice moves it: the frame's time is not used. Reduce Motion: the loudness smoothed over 0.9 s, as the
+                // waves', and no past, so a round core swells and settles with the voice and nothing pulses or runs outward.
+                LiveDots(start: since, grille: grille, fine: true) { [reduceMotion] _ in
+                    grille.voice(past: reduceMotion ? Microphone.shared.loudness(call: false) : Microphone.shared.grilleLoudness())
                 }
+            } else if let waking {
+                LiveDots(start: waking, grille: grille, fine: false) { time in grille.wake(at: time * 1000 / Move.wake.ms, dark: dark) }
             } else {
+                // Snapshots draw the light `frozenAt` ms in, and none without it.
+                let at = wakes ? frozenAt.map { $0 / Move.wake.ms } : nil, lit = at.map { grille.wake(at: $0, dark: dark) } ?? grille.voice(past: past)
                 Canvas { context, size in
-                    context.fill([(Self.grille.lit(past: past, time: time), Instrument.gc, 1)], in: size)
+                    context.fill(holeLight(lit, in: grille), in: size)
+                    let (width, height) = (Double(size.width), Double(size.height))
+                    context.fill(at == nil ? .fine(of: lit, width: width, height: height) : Grille.Haze(of: lit, width: width, height: height), with: Instrument.grilleGlow)
                 }
             }
         }
-        .background { Holes() }
-        .frame(width: 194, height: 218) // grid: ok the board's grille
+        .task(id: wakes) { await wake() }
+        .background { if holes { Holes(whole: whole) } }
+        .frame(width: whole ? 216 : 194, height: whole ? 238 : 218) // grid: ok the board's grille and the head
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
-    private struct Holes: View {
+    /// The grille's holes as they stand, unlit.
+    struct Holes: View {
+        var whole = false
+
         var body: some View {
+            let grille = whole ? GrilleView.head : GrilleView.grille
             Canvas { context, size in
-                context.fill([(GrilleView.grille.rim, Instrument.grilleRim, 1), (GrilleView.grille.dark, Instrument.grilleHole, 1)], in: size)
+                context.fill([(grille.rim, Instrument.grilleRim, 1), (grille.dark, Instrument.grilleHole, 1)], in: size)
             }
+            .frame(width: whole ? 216 : 194, height: whole ? 238 : 218) // grid: ok the board's grille and the head
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
+    }
+
+    /// Only when the start page is the launch's first page: a page reached later, Reduce Motion and snapshots stay still.
+    private func wake() async {
+        guard wakes, since == nil, !Self.woke else { return }
+        Self.woke = true
+        let launched = NSRunningApplication.current.launchDate.map { -$0.timeIntervalSinceNow < 10 } ?? false
+        guard launched, !reduceMotion, Snapshot.voice == nil else { return }
+        waking = .now
+        try? await Task.sleep(for: .milliseconds(Move.wake.ms))
+        waking = nil
     }
 }
 
@@ -759,11 +905,10 @@ struct MicrophonePicture: View {
         ZStack(alignment: .topLeading) {
             ZStack(alignment: .topLeading) {
                 Drawing(part: .rig, on: on, call: false, scale: scale, origin: origin)
-                GrilleView(past: [], time: SampleVoice.second, since: since)
-                    .clipShape(Self.mesh.shape)
-                    .scaleEffect(scale, anchor: .topLeading)
-                    .offset(x: origin.x + Self.mesh.box.minX * scale, y: origin.y + Self.mesh.box.minY * scale)
+                onHead(GrilleView.Holes(whole: true))
                 Drawing(part: .sheen, on: false, call: false, scale: scale, origin: origin)
+                // The light comes from behind the metal: its sheen and shade lie on the metal, not over the light.
+                onHead(GrilleView(past: [], since: since, whole: true, wakes: !on, holes: false))
             }
             .offset(y: 24 * scale * (1 - up)) // grid: ok the board's rise
             .animation(frozenAt == nil ? Move.rise.animation(reduceMotion: reduceMotion) : nil, value: on)
@@ -777,9 +922,40 @@ struct MicrophonePicture: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .allowsHitTesting(false)
-        .accessibilityElement()
-        .accessibilityLabel(on ? "Microphone, recording" : "Microphone, off")
-        .accessibilityAddTraits(.isImage)
+        .accessibilityHidden(true)
+        // VoiceOver's picture lies over it, so reading the levels anew each second does not draw the microphone again.
+        .overlay { Levels(on: on, since: since, call: call) }
+    }
+
+    /// The picture as VoiceOver reads it; recording, with the levels read anew each second.
+    private struct Levels: View {
+        let on: Bool
+        let since: Date?
+        let call: Bool
+
+        var body: some View {
+            TimelineView(.animation(minimumInterval: 1, paused: since == nil)) { _ in
+                Color.clear
+                    .accessibilityElement()
+                    .accessibilityLabel(on ? "Microphone, recording" : "Microphone, off")
+                    .accessibilityValue(since == nil ? "" : MicrophonePicture.levels(call: call))
+                    .accessibilityAddTraits(.isImage)
+            }
+        }
+    }
+
+    /// Recording: the input and its level now, and the call's, as the display's sources row read them before it went (owner, 2026-12-18).
+    private static func levels(call: Bool) -> String {
+        let mic = Microphone.shared, decibels = { (level: Float?) in level.map { ", \(Int($0)) decibels" } ?? "" }
+        let input = (mic.deviceName.isEmpty ? "Microphone" : mic.deviceName) + decibels(mic.level)
+        return call ? "\(input); call audio\(decibels(mic.computerLevel))" : input
+    }
+
+    private func onHead(_ grille: some View) -> some View {
+        grille
+            .clipShape(Self.head.shape)
+            .scaleEffect(scale, anchor: .topLeading)
+            .offset(x: origin.x + Self.head.box.minX * scale, y: origin.y + Self.head.box.minY * scale)
     }
 
     /// What does not change while the grille and the strip move, in plain values, so their frames do not draw it again.
@@ -799,10 +975,11 @@ struct MicrophonePicture: View {
                 case .rig: MicrophonePicture.rig(context, on: on, scheme: scheme)
                 case .stand: MicrophonePicture.stand(context, call: call, scheme: scheme)
                 case .sheen:
-                    context.fill(mesh.path, with: Instrument.micSheen, in: mesh.box)
+                    context.fill(head.path, with: Instrument.micSheen, in: head.box)
                     context.drawLayer { context in
-                        context.clip(to: mesh.path)
-                        context.insets(Instrument.micSheenShade[scheme], in: mesh.box, corners: mesh.corners)
+                        context.clip(to: head.path)
+                        context.insets(Instrument.micSheenShade[scheme], in: head.box, corners: head.corners)
+                        context.insets(Instrument.micFilmShade[scheme], in: head.box, corners: head.corners)
                     }
                 }
             }
@@ -811,7 +988,6 @@ struct MicrophonePicture: View {
 
     // The boards' `.mic` parts, in its box.
     private static let head = Part(172, 36, 216, 238, 108, 108, 8, 8)
-    private static let mesh = Part(183, 47, 194, 218, 97, 97, 3, 3)
     private static let band = Part(166, 270, 228, 26, 7)
     private static let plug = Part(262, 440, 36, 30, 2, 2, 7, 7)
     private static let lamp = Part(267, 342, 26, 26, 13)
@@ -839,9 +1015,8 @@ struct MicrophonePicture: View {
             context.stroke(light, with: .color(Instrument.micCableLight), lineWidth: 1.5)
             plug.draw(context, Layers(Instrument.micPlug), Instrument.micEdge, scheme: scheme)
             barrel(context, on: on, scheme: scheme)
-            head.draw(context, Layers(Instrument.mc), Instrument.micHeadShade, scheme: scheme)
-            context.outside(Instrument.micMeshShade[scheme]) { mesh.path(grown: $0) }
-            context.fill(mesh.path, with: Instrument.micMesh, in: mesh.box)
+            // No case around the grille (owner, 2026-12-16): its black fills the head to the edge.
+            context.fill(head.path, with: Instrument.micMesh, in: head.box)
             band.draw(context, Layers(Instrument.mt), Instrument.micBandShade, scheme: scheme)
             var yoke = Path()
             yoke.move(to: CGPoint(x: 142.5, y: 283))
@@ -893,5 +1068,51 @@ struct MicrophonePicture: View {
             turned.fill(Path(CGRect(x: -3.5, y: -0.5, width: 7, height: 1)), with: .color(Instrument.micScrewSlot))
         }
         if call { slot.draw(context, Layers(Paint(.flat(Instrument.micWell))), Instrument.micSlotShade, scheme: scheme) }
+    }
+}
+
+/// A drawing part, not a kind (SPEC.md "Drawings"): what the V5 boards cut into the plate with CSS's round corner (`--well`,
+/// `.glass`). What `fill` draws, clipped to its corners, its shade inside (`Instrument.Onboarding.wellCut`, `.glassCut`), and the
+/// plate's lit edge (`--cutL`) 1 pt under it. With Increase Contrast its edge is `edge`. A picture's ground, never a control.
+///   CutIn()                                                            a well: the step's model list, a card's
+///   CutIn(shade: Instrument.Onboarding.glassCut, fill: CutIn.glass)    the display with its holes
+struct CutIn: View {
+    /// CSS's border-radius.
+    var corner: CGFloat = 16
+    var shade = Instrument.Onboarding.wellCut
+    var fill: (inout GraphicsContext, CGRect) -> Void = { context, box in context.fill(Path(box), with: .color(Instrument.Onboarding.well)) }
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        Canvas { context, canvas in
+            // The canvas reaches 1 pt lower, for the lit edge. `insets` turns a corner at 0.7 of it: `roundPath`.
+            let box = CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height - 1), corners = Corners(all: corner / 0.7)
+            context.fill(corners.roundPath(in: box.offsetBy(dx: 0, dy: 1)), with: .color(Instrument.Onboarding.cutLight))
+            context.drawLayer { context in
+                context.clip(to: corners.roundPath(in: box))
+                fill(&context, box)
+                context.insets(shade[scheme], in: box, corners: corners)
+                if contrast == .increased { context.insets([.inset(0, 0, 0, 1, Instrument.edge)], in: box, corners: corners) }
+            }
+        }
+        .padding(.bottom, -1)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// The display's glass: dark, a hole every 8 pt from 4, 4, each dark to 1.5, a faint lip to 1.9, gone at 2.4 (the boards'
+    /// radial-gradient, 8 pt a tile).
+    static func glass(_ context: inout GraphicsContext, _ box: CGRect) {
+        context.fill(Path(box), with: .linearGradient(Gradient(colors: [Instrument.Onboarding.glassTop, Instrument.Onboarding.glassBottom]),
+                                                      startPoint: CGPoint(x: 0, y: box.minY), endPoint: CGPoint(x: 0, y: box.maxY)))
+        let hole = Gradient(stops: [.init(color: Instrument.Onboarding.glassHole, location: 0), .init(color: Instrument.Onboarding.glassHole, location: 1.5 / 2.4),
+                                    .init(color: Instrument.Onboarding.glassHoleLip, location: 1.9 / 2.4), .init(color: Instrument.Onboarding.glassHoleLip.opacity(0), location: 1)])
+        for y in stride(from: box.minY + 4, to: box.maxY, by: 8) {
+            for x in stride(from: box.minX + 4, to: box.maxX, by: 8) {
+                context.fill(Path(ellipseIn: CGRect(x: x - 2.4, y: y - 2.4, width: 4.8, height: 4.8)),
+                             with: .radialGradient(hole, center: CGPoint(x: x, y: y), startRadius: 0, endRadius: 2.4))
+            }
+        }
     }
 }

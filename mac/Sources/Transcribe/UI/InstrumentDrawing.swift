@@ -85,6 +85,7 @@ enum Glyph: String {
     case folder = #"<path d="M1.750 4.250a1.250 1.250 0 0 1 1.250-1.250h3l1.500 1.750h5.500a1.250 1.250 0 0 1 1.250 1.250v6a1.250 1.250 0 0 1-1.250 1.250H3a1.250 1.250 0 0 1-1.250-1.250z"/>"#
     case waveform = #"<path d="M2 6.500v3M5 4.500v7M8 2.250v11.500M11 5v6M14 6.500v3"/>"#
     case settings = #"<path d="M2 4.500h6M12 4.500h2M2 11.500h2M8 11.500h6"/><circle cx="10" cy="4.500" r="1.750"/><circle cx="6" cy="11.500" r="1.750"/>"#
+    case ai = #"<path d="M8 1.750l1.500 4.750L14.250 8 9.500 9.500 8 14.250 6.500 9.500 1.750 8 6.500 6.500z"/>"#
     case vocabulary = #"<path d="M3.500 2.500h7.500a1.500 1.500 0 0 1 1.500 1.500v9.500H5A1.500 1.500 0 0 1 3.500 12z"/><path d="M6 5.500h4M6 8h4"/>"#
     case lock = #"<rect x="3.250" y="7" width="9.500" height="6.750" rx="1.750"/><path d="M5.250 7V5a2.750 2.750 0 0 1 5.500 0v2"/>"#
     case warning = #"<path d="M8 2.200l6.300 11.300H1.700z"/><path d="M8 6.400v3.400M8 11.700v.100"/>"#
@@ -100,6 +101,8 @@ enum Glyph: String {
     case folderGone = #"<path d="M1.750 4.250a1.250 1.250 0 0 1 1.250-1.250h3l1.500 1.750h5.500a1.250 1.250 0 0 1 1.250 1.250v6a1.250 1.250 0 0 1-1.250 1.250H3a1.250 1.250 0 0 1-1.250-1.250z" stroke-dasharray="2.2 2.2"/>"#
     /// Folder not found's (`.pj-w`).
     case caution = #"<path d="M8 2.250l6 10.500H2z"/><path d="M8 6.750v2.500M8 11.250h.010"/>"#
+    /// Claude Code in the Connect App sheet: a command, with no app icon of its own.
+    case terminal = #"<rect x="1.750" y="2.750" width="12.500" height="10.500" rx="2"/><path d="M4.750 6.250L6.750 8l-2 1.750M8.250 10h3"/>"#
     /// A menu line that opens another menu (`.pm-r`).
     case more = #"<path d="M3 3l4 4-4 4"/>"#
     case chevron = #"<path d="M2 5l3-3 3 3M2 9l3 3 3-3"/>"#

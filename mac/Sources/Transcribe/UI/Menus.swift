@@ -48,10 +48,12 @@ struct DialogKey {
     static func cancel(action: @escaping () -> Void = {}) -> DialogKey { .init("Cancel", .cancel, action: action) }
 }
 
-/// Where a dialog stands: in the middle, on a scrim, or over the page, so far from its edges.
+/// Where a dialog stands: in the middle, on a scrim, or over the page, so far from its edges. `tip`: over the page as well, in the
+/// V5 boards' popover look (`.tip`, `Slab.Kind.tip`), beside the key that opens it.
 enum DialogPlace {
     case middle
     case over(Alignment, EdgeInsets)
+    case tip(Alignment, EdgeInsets)
 }
 
 extension View {
@@ -62,10 +64,10 @@ extension View {
             .modifier(Shows(isOpen: isOpen, kind: .menu(name, lines, width, place)))
     }
 
-    /// `keys`: from the left. None: only Escape and a click outside close it.
+    /// `keys`: from the left. None: only Escape and a click outside close it. `onCancel`: runs after they close it; nil: they don't.
     func ownDialog(_ name: String, isOpen: Binding<Bool>, width: CGFloat, at place: DialogPlace = .middle, keys: [DialogKey] = [],
-                   @ViewBuilder content: () -> some View) -> some View {
-        modifier(Shows(isOpen: isOpen, kind: .dialog(name, nil, keys, place, width, AnyView(content()))))
+                   onCancel: (() -> Void)? = {}, @ViewBuilder content: () -> some View) -> some View {
+        modifier(Shows(isOpen: isOpen, kind: .dialog(name, nil, keys, place, width, AnyView(content())), onCancel: onCancel))
     }
 
     /// `message`: what is in `backticks` is a command.
@@ -110,8 +112,8 @@ struct MenuBody: View {
                         }
                     }
                     .menuLine(checked: line.checked, lit: lit == index, ink: lit == index ? Instrument.onInk : Instrument.ink)
-                    .background(fill(index), in: .rect(cornerRadius: 12))
-                    .opacity(line.off ? 0.45 : 1)
+                    .background(fill(index), in: RoundedRectangle(cornerRadius: Instrument.litLine, style: .continuous)) // grid: ok the lit line's corner
+                    .opacity(line.off ? Instrument.disabledOpacity : 1)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Stage.space)) } action: { placed(index, $0) }
                 }
             }
@@ -130,8 +132,6 @@ struct DialogBody<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        // The boards' own insets: a sheet's and an alert's, and what stands over the page without a scrim.
-        let inset: CGFloat = kind.travel == Slab.Kind.alert.travel ? 24 : 20
         VStack(alignment: .leading, spacing: 14) { // grid: ok the board's gap
             content
             if !keys.isEmpty {
@@ -146,7 +146,7 @@ struct DialogBody<Content: View>: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
-        .padding(inset)
+        .padding(kind.inset)
         .padding(.bottom, kind.travel)
         .frame(width: width, alignment: .leading)
         .slab(kind)
@@ -251,11 +251,12 @@ private struct Opens: ViewModifier {
 private struct Shows: ViewModifier {
     @Binding var isOpen: Bool
     let kind: Shown.Kind
+    var onCancel: (() -> Void)? = {}
     @Namespace private var id
 
     func body(content: Content) -> some View {
         content.transformAnchorPreference(key: ShownKey.self, value: .bounds) { shown, bounds in
-            if isOpen { shown.append(Shown(id: id, bounds: bounds, kind: kind) { isOpen = false }) }
+            if isOpen { shown.append(Shown(id: id, bounds: bounds, kind: kind, onCancel: onCancel) { isOpen = false }) }
         }
     }
 }
@@ -271,6 +272,8 @@ private struct Shown: Identifiable {
     let id: Namespace.ID
     let bounds: Anchor<CGRect>
     let kind: Kind
+    /// After Escape or a click outside has closed it; nil: they leave it open.
+    let onCancel: (() -> Void)?
     let close: () -> Void
 }
 
@@ -415,6 +418,7 @@ private final class Layer: NSView {
             switch place {
             case .middle: (alignment, insets, kind) = (.center, EdgeInsets(), .alert)
             case .over(let corner, let edges): (alignment, insets, kind) = (corner, edges, .over)
+            case .tip(let corner, let edges): (alignment, insets, kind) = (corner, edges, .tip)
             }
             let onScrim = kind.travel == Slab.Kind.alert.travel
             environment.scrimmed = scrimmed || onScrim
@@ -458,8 +462,10 @@ private final class Layer: NSView {
             MainActor.assumeIsolated { self?.keepFocus() }
         }
         watches = [
+            // A menu closes when the window is left, as the system's do; a dialog stays, as a sheet does, or switching apps would
+            // press its Cancel (and end the onboarding for good).
             NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.cancel() }
+                MainActor.assumeIsolated { if let self, case .menu = self.view.shown.kind { self.cancel() } }
             },
         ]
         let keys = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
@@ -603,7 +609,9 @@ private final class Layer: NSView {
 
     private func cancel() {
         guard case .dialog(_, _, let keys, _, _, _) = view.shown.kind else { return close() }
-        close(then: keys.first { $0.role == .cancel }?.action)
+        guard let onCancel = view.shown.onCancel else { return }
+        let key = keys.first { $0.role == .cancel }?.action
+        close { key?(); onCancel() }
     }
 
     /// Once: what it does comes after it is gone and focus is back.
@@ -615,7 +623,7 @@ private final class Layer: NSView {
 
     override func accessibilityPerformCancel() -> Bool {
         cancel()
-        return true
+        return after != nil
     }
 
     // MARK: Mouse

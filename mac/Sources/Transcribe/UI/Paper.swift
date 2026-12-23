@@ -3,30 +3,30 @@ import SwiftUI
 /// Manuscript Soft's colors (DESIGN.md "Color tokens"), for the screens not yet rebuilt.
 enum Paper {
     /// Window and detail background.
-    static let desk = Color(light: 0xF7F2EB, dark: 0x17140F)
+    static let desk = Color(light: 0xF1F3F5, dark: 0x08080C)
     /// The paper: transcript page, start card, fields, popups.
-    static let sheet = Color(light: 0xFFFCF7, dark: 0x211D18)
+    static let sheet = Color(light: 0xFBFCFE, dark: 0x0D0E13)
     /// Body text, titles, the ink line.
-    static let ink = Color(light: 0x231F1A, dark: 0xEFE8DC)
+    static let ink = Color(light: 0x22201B, dark: 0xECE8E2)
     /// Secondary text, labels, icons, bullets.
-    static let ink2 = Color(light: 0x6E665B, dark: 0xABA192)
+    static let ink2 = Color(light: 0x6A6762, dark: 0xA5A19C)
     /// Hairlines between rows, the ink line's baseline.
-    static let rule = Color(light: 0xE8DFD2, dark: 0x36302A)
+    static let rule = Color(light: 0xDEE0E4, dark: 0x1A1B20)
     /// Timecodes and links (`.textLink`). Never a button or control tint.
     static let bluePencil = Color(light: 0x3A5BA0, dark: 0x9DB6EC)
     /// The one primary action that is not recording, and its text.
-    static let primary = Color(light: 0x231F1A, dark: 0xEFE8DC)
-    static let onPrimary = Color(light: 0xFFFCF7, dark: 0x17140F)
+    static let primary = Color(light: 0x22201B, dark: 0xECE8E2)
+    static let onPrimary = Color(light: 0xFBFCFE, dark: 0x08080C)
     /// Control borders that must reach 3:1 (checkboxes).
-    static let edge = Color(light: 0x8E8374, dark: 0x7A7266)
+    static let edge = Color(light: 0x838588, dark: 0x67686F)
     /// Softer borders of fields, popups and capsule buttons.
-    static let edgeSoft = Color(light: 0xD3C8B8, dark: 0x4A443B)
+    static let edgeSoft = Color(light: 0xC8CACE, dark: 0x27282D)
     /// A pressed checkbox.
     static let pressWash = ink.opacity(0.1)
     /// The hovered or pressed primary fill.
-    static let primaryHover = Color(light: 0x393530, dark: 0xD9D3C8)
+    static let primaryHover = Color(light: 0x353638, dark: 0xD7D3CE)
     /// The switch track when on: ink in light; lighter in dark, where the white knob on ink would vanish.
-    static let switchOn = Color(light: 0x231F1A, dark: 0x7D7262)
+    static let switchOn = Color(light: 0x22201B, dark: 0x6D6E75)
     /// Shadows: warm brown by day, black at night. Always used with an opacity.
     static let shade = Color(light: 0x503214, dark: 0x000000)
 }

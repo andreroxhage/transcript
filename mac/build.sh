@@ -1,12 +1,13 @@
 #!/bin/zsh
-# Builds Transcript and installs it to ~/Applications/Transcript.app, or to $TRANSCRIBE_APP: a copy with its own
-# bundle id, so its settings and saved window state are not the owner's.
+# Builds Transcript into $TRANSCRIBE_APP: a test copy with its own bundle id, so its settings and saved window state are
+# not the owner's. With --install and no TRANSCRIBE_APP, into ~/Applications/Transcript.app, replacing the app there.
 # Build products live in ~/Library/Developer/Transcript, outside the repo
 # (and outside Dropbox or iCloud, which would try to sync them).
 #
-# Usage: ./build.sh            release build, install
-#        ./build.sh --debug    debug build, install
-#        ./build.sh --open     install, then quit the running copy and open the new one
+# Usage: TRANSCRIBE_APP=<path>/Transcript.app ./build.sh    release build of a test copy
+#        ./build.sh --install           release build, replaces the installed app
+#        ./build.sh --install --open    the same, then quits the running app and opens the new one
+#        --debug with any of them       debug build
 set -euo pipefail
 here=${0:A:h}
 source "$here/app.env"
@@ -19,6 +20,13 @@ app="${TRANSCRIBE_APP:-$installed}"
 [[ "$app" == /*/$name.app ]] || { echo "TRANSCRIBE_APP must be a full path that ends in /$name.app"; exit 1; }
 # --open quits the running app, which can be the owner's, recording.
 [[ "$app" == "$installed" || " $* " != *" --open "* ]] || { echo "--open is for $installed only"; exit 1; }
+# The installed app is one somebody uses: replaced only when asked for, never because TRANSCRIBE_APP was forgotten.
+if [[ -z "${TRANSCRIBE_APP:-}" && " $* " != *" --install "* ]]; then
+  echo "Nothing was built: this would replace the app you use, $installed."
+  echo "To build a test copy instead: TRANSCRIBE_APP=~/Library/Developer/$name/run/$name.app mac/build.sh"
+  echo "To replace the app you use: add --install"
+  exit 1
+fi
 config=release
 [[ " $* " == *" --debug "* ]] && config=debug
 

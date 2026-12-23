@@ -13,7 +13,8 @@ if pgrep -qf "^$app\$"; then echo "$name is open. Quit it, or set TRANSCRIBE_APP
 shots=${SNAP_DIR:-/tmp/Transcribe-shots}
 # The folder is emptied, so it can only be one of ours.
 [[ $shots == /tmp/Transcribe-* ]] || { echo "SNAP_DIR must start with /tmp/Transcribe-"; exit 1; }
-# A crashed run leaves saved window state, and the next launch would wait on a "reopen windows?" alert.
+# A crashed run leaves saved window state, and the next launch would wait on a "reopen windows?" alert, or open no window at all: newer
+# macOS keeps that state elsewhere, so the app is also told to ignore it.
 rm -rf ~/Library/Saved\ Application\ State/$(plutil -extract CFBundleIdentifier raw $bundle/Contents/Info.plist).savedState
 rm -rf "${shots:?}"
 # Notes go to a folder of the run's own, never the owner's vault.
@@ -23,4 +24,5 @@ sample=$'Lärkberga\nNordlykt\nGranplattformen'
 # The switch at its default (off) for this run only, whatever the owner last chose. The recording state shows computer audio.
 # The sample microphone (Microphone.inputs in snapshot mode), never the owner's device name; none is opened.
 APP_SNAPSHOT=$shots $app -vocabulary "${SNAP_VOCABULARY-$sample}" \
-  -notesFolder "$shots/Notes" -notesEnabled YES -notesAnonymizedOnly NO -computerAudio NO -microphone sample -language sv -whisperModel kb-whisper-large "$@"
+  -notesFolder "$shots/Notes" -notesEnabled YES -notesAnonymizedOnly NO -computerAudio NO -microphone sample -language sv -whisperModel kb-whisper-large \
+  -ApplePersistenceIgnoreState YES "$@"

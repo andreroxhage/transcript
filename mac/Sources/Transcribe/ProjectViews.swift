@@ -2,23 +2,23 @@
 import SwiftUI
 import TranscribeKit
 
-/// The sidebar's project key (boards `S-12-*`): the current project. Opened, it shows the system's menu (SPEC.md "Allowed
-/// differences", pop-up keys).
+/// The sidebar's project key (boards `S-12-*`): the current project. Opened, it shows the Instrument's own menu (`S-12-switcher`),
+/// as the window's other menus do; File › Project has the same lines with their shortcuts.
 struct ProjectKey: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openSettings) private var openSettings
+    @State private var open = false
 
     var body: some View {
         let store = ProjectStore.shared
-        Menu {
-            // File › Project carries the shortcuts.
-            ProjectMenuItems(model: model, shortcuts: false)
-        } label: {
+        Button { open = true } label: {
             KeyLabel(store.current.name, icon: store.unavailable ? .folderGone : .folder, tint: store.unavailable ? Instrument.warn : Instrument.ink2)
         }
-        .menuStyle(.button)
-        .menuIndicator(.hidden)
-        .buttonStyle(KeyFace(size: .small, fill: .leading, popUp: true, leading: 11))
-        .modifier(FollowsFocus())
+        .buttonStyle(KeyStyle(face: KeyFace(size: .small, fill: .leading, popUp: true, leading: 11, washes: true)))
+        // Under the key, as wide as it.
+        .ownMenu("Project", isOpen: $open, lines, width: 214, at: MenuPlace(opener: .bottomLeading, menu: .topLeading, x: 0, y: 4)) // grid: ok the key's width and gap
+        .onReceive(Snapshot.opensMenu) { open = $0.object as? String == "Project" }
+        .help("Switch Project (Control-Command-1 to 9)")
         .accessibilityLabel("Project")
         .accessibilityValue(store.current.name + (store.unavailable ? ", folder not found" : ""))
         .padding(EdgeInsets(top: 0, leading: 8, bottom: 2, trailing: 8)) // grid: ok the board's `.pj-k`
@@ -26,27 +26,39 @@ struct ProjectKey: View {
     }
 }
 
-/// Every project, the current one checked, then New Project… and Edit Projects…: the key's menu and File › Project.
+extension ProjectKey {
+    /// The same lines as `ProjectMenuItems`.
+    private var lines: [MenuLine] {
+        let store = ProjectStore.shared
+        return store.projects.list.map { project in
+            MenuLine(project.name, checked: project.id == store.current.id, off: !model.canSwitchProject) { model.switchProject(to: project.id) }
+        } + [.separator, MenuLine("New Project…", checked: false) { model.addProject() }, MenuLine("Edit Projects…", checked: false) {
+            model.settingsTab = .projects
+            openSettings()
+        }]
+    }
+}
+
+/// Every project, the current one checked, then New Project… and Edit Projects…: File › Project.
 struct ProjectMenuItems: View {
     let model: AppModel
-    var shortcuts = true
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         let store = ProjectStore.shared
         ForEach(Array(store.projects.list.enumerated()), id: \.element.id) { index, project in
             Toggle(project.name, isOn: Binding { project.id == store.current.id } set: { if $0 { model.switchProject(to: project.id) } })
-                .keyboardShortcut(shortcuts && index < 9 ? KeyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: [.command, .control]) : nil)
+                .keyboardShortcut(index < 9 ? KeyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: [.command, .control]) : nil)
                 .disabled(!model.canSwitchProject)
         }
         Divider()
         Button("New Project…") { model.addProject() }
-            .keyboardShortcut(shortcuts ? KeyboardShortcut("n", modifiers: [.command, .control]) : nil)
+            .keyboardShortcut("n", modifiers: [.command, .control])
         Button("Edit Projects…") {
             model.settingsTab = .projects
             openSettings()
         }
-        .keyboardShortcut(shortcuts ? KeyboardShortcut(",", modifiers: [.command, .control]) : nil)
+        .keyboardShortcut(",", modifiers: [.command, .control])
     }
 }
 
@@ -84,7 +96,7 @@ struct ProjectDropList: View {
                     // Each line takes the drop where it is drawn.
                     VStack(spacing: 1) { // grid: ok the menu's gap
                         ForEach(store.projects.list) { project in
-                            RoundedRectangle(cornerRadius: 12)
+                            RoundedRectangle(cornerRadius: Instrument.litLine, style: .continuous) // grid: ok the lit line's corner
                                 .strokeBorder(lit(project) ? Instrument.blue : .clear, lineWidth: 2)
                                 .contentShape(.rect)
                                 .frame(height: 30) // grid: ok the menu's line

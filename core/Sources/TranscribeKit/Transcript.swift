@@ -113,12 +113,16 @@ public enum Transcript {
     }
 
     /// With `people`, the original also keeps its anonymization mapping, so Anonymize Again gives the same labels.
-    public static func markdown(title: String, language: String, recording: String? = nil, notesCopy: String? = nil, turns: [Turn],
-                                summary: String, people: [Person] = []) -> String {
+    public static func markdown(title: String, language: String, recording: String? = nil, notesCopy: String? = nil, context: String = "",
+                                turns: [Turn], summary: String, people: [Person] = [], anonymized: Bool = false) -> String {
         var md = "# \(title)\n\n"
         md += "- Language: \(language)\n- Speakers: \(speakers(in: turns).joined(separator: ", "))\n"
+        // Only a run with context writes the line, so a transcript without one stays as it was (#167).
+        let context = context.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !context.isEmpty { md += "- Context: \(escaped(context, []))\n" }
         if let recording { md += "- Recording: \(recording)\n" }
         if let notesCopy { md += "- Notes copy: \(notesCopy)\n" }
+        if anonymized { md += "- Anonymized: yes\n" }
         md += body(turns: turns, summary: summary)
         if !people.isEmpty {
             md += "\n## Anonymization\n\n"
@@ -136,24 +140,33 @@ public enum Transcript {
 
     public static func markdown(_ saved: Saved) -> String {
         markdown(title: saved.title, language: saved.language, recording: saved.recording, notesCopy: saved.notesCopy,
-                 turns: saved.turns, summary: saved.summary, people: saved.people)
+                 context: saved.context, turns: saved.turns, summary: saved.summary, people: saved.people, anonymized: saved.anonymized)
     }
 
     /// Summary, Highlights and Transcript, the same in the library file and the note.
     static func body(turns: [Turn], summary: String) -> String {
-        var md = summary.isEmpty ? "" : "\n## Summary\n\n\(summary.trimmingCharacters(in: .whitespacesAndNewlines))\n"
+        // A local model may answer with its own `## ` headings: escaped as turn text is, so they read back as summary.
+        let summary = escapedHeads(summary.trimmingCharacters(in: .whitespacesAndNewlines))
+        var md = summary.isEmpty ? "" : "\n## Summary\n\n\(summary)\n"
         let quotes = highlights(turns)
         if !quotes.isEmpty { md += "\n## Highlights\n\n\(quotes)\n" }
         md += "\n## Transcript\n"
         for turn in turns {
-            let text = turn.text.split(separator: "\n", omittingEmptySubsequences: false).map { readsAsHead($0) ? "\\" + $0 : String($0) }
-            md += "\n**\(turn.speaker)** [\(timestamp(turn.start))]\(turn.starred ? " ★" : "")\n\(text.joined(separator: "\n"))\n"
+            md += "\n**\(turn.speaker)** [\(timestamp(turn.start))]\(turn.starred ? " ★" : "")\n\(escapedHeads(turn.text))\n"
         }
         return md
     }
 
     /// A line of turn text that would read back as a section or a turn header, with any backslashes before it. The writer adds
     /// one backslash, which Markdown shows as nothing, and the reader takes one off (#43).
+    private static func escapedHeads(_ text: String) -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: false).map { readsAsHead($0) ? "\\" + $0 : String($0) }.joined(separator: "\n")
+    }
+
+    private static func withoutHeadEscape(_ line: String) -> String {
+        line.hasPrefix("\\") && readsAsHead(line[...]) ? String(line.dropFirst()) : line
+    }
+
     static func readsAsHead(_ line: Substring) -> Bool {
         let rest = line.drop { $0 == "\\" }
         return rest.hasPrefix("## ") || rest.wholeMatch(of: turnHead) != nil
@@ -186,6 +199,8 @@ public enum Transcript {
         var md = "---\ntitle: \(quoted(saved.title))\ndate: \(day(date))\n"
         if let duration, duration.isFinite { md += "duration: \(Int((duration / 60).rounded()))\n" }
         md += "language: \(quoted(saved.language))\n"
+        let context = oneLine(saved.context)
+        if !context.isEmpty { md += "context: \(quoted(context))\n" }
         md += names.isEmpty ? "speakers: []\n" : "speakers:\n" + names.map { "  - \(quoted($0))\n" }.joined()
         if let recording = saved.recording { md += "recording: \(quoted(recording))\n" }
         md += "tags: [transcript]\n---\n\n<!-- Copied from Transcribe. Edit the transcript in Transcribe; changes here are replaced. -->\n"
@@ -203,9 +218,14 @@ public enum Transcript {
         String(text).replacing(/&#(10|13|32|38|40);/) { String(UnicodeScalar(UInt8($0.1)!)) }
     }
 
+    /// `text`'s lines joined with spaces, trimmed: a context or a title where only one line fits.
+    public static func oneLine(_ text: String) -> String {
+        text.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+    }
+
     /// A title typed in the library's row, on one line and trimmed. Nil when it is empty or the same: then nothing is saved.
     public static func renamed(_ typed: String, from old: String) -> String? {
-        let title = typed.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        let title = oneLine(typed)
         return title.isEmpty || title == old ? nil : title
     }
 
@@ -238,9 +258,13 @@ public enum Transcript {
         public var recording: String?
         /// The copy's file name in the notes folder, so a rename moves it. Never a path: see `parse`.
         public var notesCopy: String?
+        /// What the owner said about the recording before it was transcribed (#167); "" for none and for files from before.
+        public var context = ""
         public var summary = ""
         public var turns: [Turn] = []
         public var people: [Person] = []
+        /// Made by Anonymize: the name's " (anonymized)" alone does not say so, as anyone can rename a file.
+        public var anonymized = false
     }
 
     // Once: a literal in parse's loop is compiled again for every line (S39). Regex is not Sendable; it is only read.
@@ -260,6 +284,10 @@ public enum Transcript {
                 kind = .person
             } else if section.isEmpty, line.hasPrefix("- Language: ") {
                 saved.language = String(line.dropFirst(12))
+            } else if section.isEmpty, line.hasPrefix("- Context: ") {
+                saved.context = unescaped(line.dropFirst(11))
+            } else if section.isEmpty, line == "- Anonymized: yes" {
+                saved.anonymized = true
             } else if section.isEmpty, line.hasPrefix("- Recording: ") {
                 saved.recording = String(line.dropFirst(13))
             } else if section.isEmpty, line.hasPrefix("- Notes copy: "),
@@ -267,14 +295,15 @@ public enum Transcript {
                 // Only a file name: the app resolves it in the notes folder, and a hand-edited path must not lead elsewhere.
                 saved.notesCopy = name
             } else if section == "Summary" {
-                summary.append(line)
+                summary.append(withoutHeadEscape(line))
             } else if section == "Transcript" {
                 if let head = line.wholeMatch(of: turnHead) {
-                    let seconds = (Int(head.2) ?? 0) * 3600 + (Int(head.3) ?? 0) * 60 + (Int(head.4) ?? 0)
+                    // An hour no recording has (a typo, a script) would overflow and trap: it reads as 0.
+                    let hours = Int(head.2).flatMap { $0 < 1_000_000 ? $0 : nil } ?? 0
+                    let seconds = hours * 3600 + (Int(head.3) ?? 0) * 60 + (Int(head.4) ?? 0)
                     saved.turns.append(Turn(speaker: String(head.1), start: Double(seconds), text: "", starred: head.5 != nil))
                 } else if let last = saved.turns.indices.last {
-                    let text = line.hasPrefix("\\") && readsAsHead(line[...]) ? String(line.dropFirst()) : line
-                    saved.turns[last].text += (saved.turns[last].text.isEmpty ? "" : "\n") + text
+                    saved.turns[last].text += (saved.turns[last].text.isEmpty ? "" : "\n") + withoutHeadEscape(line)
                 }
             } else if section == "Anonymization", line.hasPrefix("### ") {
                 // "### People" is no heading the app writes; a heading of the owner's own changes nothing.
@@ -301,8 +330,14 @@ public enum Transcript {
         return String(format: "%02d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
     }
 
-    public static func summaryPrompt(transcript: String, language: String?) -> String {
+    /// With `terms` or `context`, the summary spells names as the owner does and knows the topic (#167, probe #165); without, as before.
+    public static func summaryPrompt(transcript: String, language: String?, terms: [String] = [], context: String = "") -> String {
         let lang = language ?? "the language of the transcript"
+        let context = oneLine(context)
+        let parts = [terms.isEmpty ? nil : "Names and terms that may appear in the transcript, spelled right: \(terms.joined(separator: ", ")). "
+                        + "Write them this way, even where the transcript spells them differently.",
+                     context.isEmpty ? nil : "What the meeting is about, in the owner's words: \(context)"]
+            .compactMap(\.self).map { $0 + "\n\n" }.joined()
         return """
         Summarize this meeting transcript in \(lang).
         Use Markdown with "-" bullets: 3 to 6 short bullets with the main points. Then, only if the transcript \
@@ -310,7 +345,7 @@ public enum Transcript {
         Write the headings in \(lang) too. Use the speakers' names. Do not invent facts. \
         Start directly with the first bullet, with no introduction.
 
-        Transcript:
+        \(parts)Transcript:
         \(transcript)
         """
     }

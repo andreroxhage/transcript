@@ -67,4 +67,11 @@ import Testing
         #expect(Follow.next(turns: turns, speaker: 1, after: 40) == 9)
         #expect(Follow.next(turns: turns, speaker: 2, after: 0) == nil)
     }
+
+    /// Find in Transcript shows a match where the page shows the playing turn: fourth, under the running head.
+    @Test func aMatchStandsFourth() {
+        #expect(Follow.fourth(135) == 132)
+        #expect(Follow.fourth(1) == 0)
+        #expect(Follow(away: Follow.fourth(10)).first(playing: 40) == Follow().first(playing: 10))
+    }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 /// What a name is. Every kind is replaced unless the owner keeps one (S54: a client's company is often the most identifying word).
 public enum Kind: String, Sendable, CaseIterable {
@@ -35,6 +36,9 @@ public struct Leftover: Sendable, Equatable {
 
 /// The local model only lists people and their forms; this code replaces them, so one person always gets one label.
 public enum Anonymizer {
+    /// An anonymized copy's file name ends with this, before ".md": the app and the agent server both tell copies by it.
+    public static let copySuffix = " (anonymized)"
+
     /// The detection prompt for one chunk. Keep the sentence on "one person's name" as it is: in the S24 probe,
     /// "one name" left a first name and a surname as two people.
     public static func prompt(text: String, known: [Person]) -> String {
@@ -154,7 +158,9 @@ public enum Anonymizer {
                     return form.contains(" ") && words.contains { isNameOrGenitive($0, of: parts) }
                 }
             }
-            if people[index].kind == .person, let owner = owners.first, owners.count == 1, !words.contains(where: { $0.contains(" ") }) {
+            // One the owner keeps (not replaced) stays its own row, or folding it in would replace it again.
+            if people[index].kind == .person, people[index].included, let owner = owners.first, owners.count == 1,
+               !words.contains(where: { $0.contains(" ") }) {
                 people[owner].label = label(people[owner].label, or: people[index].label)
                 people[owner].forms += words
                 people.remove(at: index)
@@ -246,11 +252,52 @@ public enum Anonymizer {
         do can in on for well okay right sure great exactly thanks hello hi because decisions action
         """.split(separator: " ").map(String.init))
 
+    /// Capitalized only as a day, a month that is no first name, or an acronym of a role or a file.
+    static let ordinaryCapitals: Set<String> = [
+        "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+        "January", "February", "March", "July", "September", "October", "November", "December",
+        "CEO", "CFO", "CTO", "COO", "HR", "IT", "AI", "API", "PDF", "KPI", "OK", "FAQ",
+    ]
+
+    /// The words to leave out of these guesses: the fixed list, and those the tagger calls an ordinary word of the text's language, not a
+    /// name. Only where it also tags names: Swedish has lemmas but no name tags, so a Swedish name would look ordinary. A noun the text
+    /// capitalizes in mid-sentence and never writes in lowercase stays: a name can be a word too ("Summer").
+    static func notNames(_ words: [Leftover], in text: String, named: (String) -> Bool) -> Set<String> {
+        let candidates = words.filter { !ordinaryCapitals.contains($0.word) }
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(String(text.prefix(4_000)))
+        guard !candidates.isEmpty, let language = recognizer.dominantLanguage,
+              case let schemes = NLTagger.availableTagSchemes(for: .word, language: language),
+              schemes.contains(.lemma), schemes.contains(.nameType) else { return ordinaryCapitals }
+        let tagger = NLTagger(tagSchemes: [.lemma, .nameTypeOrLexicalClass])
+        tagger.string = text
+        tagger.setLanguage(language, range: text.startIndex..<text.endIndex)
+        let closed: Set<NLTag> = [.pronoun, .determiner, .conjunction, .preposition, .particle, .interjection, .classifier]
+        let names: Set<NLTag> = [.personalName, .placeName, .organizationName]
+        return ordinaryCapitals.union(candidates.filter { word in
+            let at = String.Index(utf16Offset: word.first, in: text)
+            let tag = tagger.tag(at: at, unit: .word, scheme: .nameTypeOrLexicalClass).0
+            if let tag, names.contains(tag) { return false }
+            if let tag, closed.contains(tag) { return true }
+            if tag == .noun, word.word != word.word.uppercased(), named(word.word) { return false }
+            let lemma = tagger.tag(at: at, unit: .word, scheme: .lemma).0?.rawValue
+            return lemma.map { $0.first?.isLetter == true && $0 == $0.lowercased() } ?? false
+        }.map(\.word))
+    }
+
     /// Words in already anonymized text that may still be a name, each spelling apart ("björn" may be a bear, "BJÖRN" not), likely
     /// names first: a word of an included person's form in any case, a capitalized word in mid-sentence, or one that opens a sentence,
     /// is no common opener and is never lowercase in the text. Never an automatic label; and no word of an owner's label or of a person
     /// the owner keeps, as written there, unless it is a replaced name's. A company or place that is off always shows: it was never replaced.
-    public static func leftovers(in text: String, people: [Person]) -> [Leftover] {
+    /// Check These Words: the leftovers without what the tagger calls ordinary words. Only the owner's list: the second look and the
+    /// lookalikes take every leftover, so a name the tagger misses still reaches the local model (#190).
+    public static func wordsToCheck(in text: String, people: [Person]) -> [Leftover] {
+        leftovers(in: text, people: people, skippingOrdinary: true)
+    }
+
+    public static func leftovers(in text: String, people: [Person]) -> [Leftover] { leftovers(in: text, people: people, skippingOrdinary: false) }
+
+    private static func leftovers(in text: String, people: [Person], skippingOrdinary: Bool) -> [Leftover] {
         func words(_ phrase: String) -> [String] { phrase.split { !$0.isLetter && !$0.isNumber }.map(String.init) }
         let staying = people.filter { $0.kind != .person && !$0.included }
         let known = Set(people.filter { $0.included || $0.kind == .person }
@@ -268,8 +315,8 @@ public enum Anonymizer {
             let base = lower.replacing(/(\D)\d+$/) { $0.1 }
             return [lower, base].contains { isNameOrGenitive($0, of: names) || $0 != "han" && names.contains($0 + "s") }
         }
-        // Group 1 is there when the word opens a sentence. A summary bullet, a bold heading or a quote opens one too.
-        let regex = try! NSRegularExpression(pattern: #"(?m)((?:^|[.!?:])[\p{Zs}\t\-–—*"'«»“”„(]*)?([\p{L}\p{N}][\p{L}\p{N}\p{M}]*)"#)
+        // Group 1 is there when the word opens a sentence. A summary bullet, a heading, a bold heading or a quote opens one too.
+        let regex = try! NSRegularExpression(pattern: #"(?m)((?:^|[.!?:])[\p{Zs}\t\-–—*#"'«»“”„(]*)?([\p{L}\p{N}][\p{L}\p{N}\p{M}]*)"#)
         var found: [String: Leftover] = [:]
         var midSentence: Set<String> = []
         let whole = NSRange(text.startIndex..., in: text)
@@ -284,14 +331,19 @@ public enum Anonymizer {
         }
         // Likely names first (S54: the missed names were there, among many ordinary words): a company or place the owner keeps,
         // then a capitalized word mid-sentence or in another spelling of a name, then the rest; each by first place.
-        return found.values.compactMap { leftover -> (rank: Int, leftover: Leftover)? in
+        // A guess: a capitalized word that is no form of anyone's. The tagger then drops the ordinary words among them.
+        let ranked = found.values.compactMap { leftover -> (rank: Int, leftover: Leftover, guess: Bool)? in
             let word = leftover.word, lower = word.lowercased(), capital = word.first?.isUppercase == true
-            if has(lower, in: stays) { return (0, leftover) }
-            if has(lower, in: names) { return (capital ? 1 : 2, leftover) }
+            if has(lower, in: stays) { return (0, leftover, false) }
+            if has(lower, in: names) { return (capital ? 1 : 2, leftover, false) }
             if isNameOrGenitive(word, of: known) || !capital { return nil }
-            if midSentence.contains(word) { return (1, leftover) }
-            return found[lower] == nil && !openers.contains(lower) ? (2, leftover) : nil
-        }.sorted { ($0.rank, $0.leftover.first) < ($1.rank, $1.leftover.first) }.map(\.leftover)
+            if midSentence.contains(word) { return (1, leftover, true) }
+            return found[lower] == nil && !openers.contains(lower) ? (2, leftover, true) : nil
+        }
+        let ordinary = skippingOrdinary
+            ? notNames(ranked.filter(\.guess).map(\.leftover), in: text) { midSentence.contains($0) && found[$0.lowercased()] == nil } : []
+        return ranked.filter { !$0.guess || !ordinary.contains($0.leftover.word) }
+            .sorted { ($0.rank, $0.leftover.first) < ($1.rank, $1.leftover.first) }.map(\.leftover)
     }
 
     /// The shareable transcript: title, summary and every turn through `apply`, no recording, language kept.
@@ -300,7 +352,7 @@ public enum Anonymizer {
                          summary: apply(people, to: saved.summary),
                          turns: saved.turns.map {
                              Turn(speaker: apply(people, to: $0.speaker), start: $0.start, text: apply(people, to: $0.text), starred: $0.starred)
-                         })
+                         }, anonymized: true)
     }
 
     /// Plain transcript lines in chunks of at most `words` words, split at line ends; a longer line is split at spaces.
@@ -504,5 +556,23 @@ public enum Anonymizer {
             }
         }
         return row[b.count] <= limit
+    }
+}
+
+extension Anonymizer {
+    /// Where the search for names is: the text's parts one by one, then the second look at the words left (S54).
+    public struct Progress: Equatable, Sendable {
+        public let done: Int
+        public let parts: Int
+
+        public init(done: Int, parts: Int) { (self.done, self.parts) = (done, parts) }
+
+        /// The second look counts as one more part.
+        public var fraction: Double { Double(done) / Double(parts + 1) }
+
+        public var status: String {
+            if done >= parts { return "Checking the words left for names…" }
+            return parts > 1 ? "Finding names: part \(done + 1) of \(parts)…" : "Finding names with the local model…"
+        }
     }
 }

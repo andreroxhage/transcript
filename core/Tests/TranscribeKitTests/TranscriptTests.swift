@@ -409,3 +409,26 @@ func aNoteKeepsItsNameOnlyWhenTheTitleGivesIt(title: String, name: String, keeps
     // One line: a heading cannot hold a line break.
     #expect(Transcript.renamed("Möte\nmed kund", from: "Möte") == "Möte med kund")
 }
+
+// An anonymized copy says so in its own file: agents tell a copy by more than its name, which anyone can give a file.
+@Test func anAnonymizedCopySaysSoInItsFileAndReadsBack() {
+    var saved = Transcript.Saved(title: "Möte", language: "Swedish", turns: [Turn(speaker: "Person A", start: 0, text: "Hej.")])
+    #expect(!Transcript.markdown(saved).contains("Anonymized"))
+    #expect(!Transcript.parse(markdown: Transcript.markdown(saved)).anonymized)
+    saved.anonymized = true
+    #expect(Transcript.markdown(saved).contains("\n- Anonymized: yes\n"))
+    #expect(Transcript.parse(markdown: Transcript.markdown(saved)) == saved)
+}
+
+@Test func aSummaryWithItsOwnHeadingsReadsBackWhole() {
+    let summary = "Vi bestämde budgeten.\n\n## Beslut\n\n- Budgeten är satt.\n\\## Redan med snedstreck"
+    let md = Transcript.markdown(title: "Möte", language: "Swedish", turns: [Turn(speaker: "Anna", start: 0, text: "Hej.")], summary: summary)
+    let saved = Transcript.parse(markdown: md)
+    #expect(saved.summary == summary)
+    #expect(saved.turns.map(\.text) == ["Hej."])
+}
+
+@Test func aTurnHeadWithAnHourTooLargeDoesNotCrash() {
+    let md = "# Möte\n\n## Transcript\n\n**Anna** [99999999999999999:00:00]\nHej.\n"
+    #expect(Transcript.parse(markdown: md).turns.map(\.text) == ["Hej."])
+}

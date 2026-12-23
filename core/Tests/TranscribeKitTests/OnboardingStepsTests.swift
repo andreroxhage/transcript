@@ -2,32 +2,11 @@ import Foundation
 import Testing
 @testable import TranscribeKit
 
-@Test func theStepsGoWelcomeModelRecordingFilesSummariesFirstTranscript() {
-    #expect(Onboarding.steps(summariesReady: false) == [.welcome, .model, .recording, .files, .summaries, .firstTranscript])
-}
-
-@Test func summariesThatWorkLeaveTheirStepOut() {
-    let steps = Onboarding.steps(summariesReady: true)
-    #expect(steps == [.welcome, .model, .recording, .files, .firstTranscript])
-    #expect(Onboarding.header(.firstTranscript, in: steps) == "5 of 5")
-}
-
-@Test func theHeaderCountsTheWelcomeButShowsNoneOnIt() {
-    let steps = Onboarding.steps(summariesReady: false)
-    #expect(Onboarding.header(.welcome, in: steps) == nil)
-    #expect(Onboarding.header(.model, in: steps) == "2 of 6")
-    #expect(Onboarding.header(.firstTranscript, in: steps) == "6 of 6")
-}
-
-@Test func eachStepLeadsToTheNextAndTheLastToNone() {
-    let steps = Onboarding.steps(summariesReady: true)
-    #expect(Onboarding.next(after: .files, in: steps) == .firstTranscript)
-    #expect(Onboarding.next(after: .firstTranscript, in: steps) == nil)
-}
-
-@Test func theDownloadLineSaysHowMuchAndHowLong() {
-    #expect(Onboarding.downloaded(0.12, of: 3_095_033_483, secondsLeft: 230) == "0.4 of 3.1 GB · about 4 min")
-    #expect(Onboarding.downloaded(0.61, of: 3_095_033_483, secondsLeft: 20) == "1.9 of 3.1 GB · about 1 min")
+@Test func aDownloadSaysHowLongOrHowMuch() {
+    // Decision 27: the time left once the pace is known.
+    #expect(Onboarding.downloaded(0.12, of: 3_095_033_483, secondsLeft: 230) == "about 4 min left")
+    #expect(Onboarding.downloaded(0.61, of: 3_095_033_483, secondsLeft: 20) == "about 1 min left")
+    // Before its pace is known: how much of it is here.
     #expect(Onboarding.downloaded(0.01, of: 1_624_555_275, secondsLeft: nil) == "0.0 of 1.6 GB")
 }
 
@@ -42,4 +21,12 @@ import Testing
     #expect(Onboarding.ollamaHas("llama3", tags: tags))
     #expect(!Onboarding.ollamaHas("gemma4:27b", tags: tags))
     #expect(!Onboarding.ollamaHas("gemma4:12b", tags: Data("not json".utf8)))
+}
+
+@Test func onboardingClosesEarlyOnlyWithAModelInHandOrNoneThatFits() {
+    #expect(!Onboarding.mayClose(modelOnDisk: false, downloading: false, anyModelFits: true))
+    #expect(Onboarding.mayClose(modelOnDisk: true, downloading: false, anyModelFits: true))
+    #expect(Onboarding.mayClose(modelOnDisk: false, downloading: true, anyModelFits: true))
+    // Nothing to download on this Mac: the library stays reachable.
+    #expect(Onboarding.mayClose(modelOnDisk: false, downloading: false, anyModelFits: false))
 }

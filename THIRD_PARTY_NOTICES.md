@@ -27,7 +27,8 @@ The app does not ship these. It downloads them from Hugging Face the first time 
 | Silero VAD v6.2.0, in whisper.cpp's format | MIT | [ggml-org/whisper-vad](https://huggingface.co/ggml-org/whisper-vad) |
 | pyannote speaker-diarization-community-1, converted to Core ML by FluidAudio | CC-BY-4.0 | [FluidInference/speaker-diarization-coreml](https://huggingface.co/FluidInference/speaker-diarization-coreml) |
 
-Summaries use [Ollama](https://ollama.com) and a model you install there yourself. Neither ships with Transcript.
+Summaries use [Ollama](https://ollama.com), which runs on your Mac. The first launch can ask Ollama to download a summary model
+(Gemma 4); Ollama fetches it from its library, under that model's own license. Neither ships with Transcript.
 
 ---
 

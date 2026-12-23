@@ -1,5 +1,5 @@
 // What VoiceOver meets on a sheet: role, name, value, state, one line per control, read from outside the app.
-//   swift mac/tools/walk.swift foundation          (or kinds, menus, proof: the sheets in Snapshot.swift; or a screen board's state, S-…: the main window)
+//   swift mac/tools/walk.swift foundation          (or kinds, menus, proof: the sheets in Snapshot.swift; or a screen board's state, S-…: the main window, V5-…: onboarding)
 //   swift mac/tools/walk.swift menubar [state]     every menu item with its shortcut and state, the main window in that state (default S-4-transcript)
 //   swift mac/tools/walk.swift layers              opens, uses and closes a menu, a dialog and an alert with keys and clicks posted to that
 //                                                  process only, and says of each line of SPEC.md "Own menus, sheets and alerts" if it holds.
@@ -7,7 +7,7 @@
 //   swift mac/tools/walk.swift S-7-lid-is-closed   (or S-7-a-part-is-missing, S-3-file-unreadable, S-3-silent-recording, anonymize)
 //                                                  the main window's alert or dialog: its role and name, focus, Return or Escape; in anonymize Add Name over it, its field, Return and Escape
 //   swift mac/tools/walk.swift shortcuts           real ⌘ keys posted to that process only, on a transcript (anonymize): ⌘N does nothing under
-//                                                  a dialog, a menu or Settings; ⌘A, ⌘C, ⌘V edit the dialog's field, ⌘M minimizes, ⌘H hides, ⌘W closes Settings, ⌘Q quits.
+//                                                  a dialog, a menu or Settings; ⌘A, ⌘C, ⌘V edit the dialog's field, ⌘M minimizes, ⌘H hides, ⌥⌘E renames, ⌘W closes Settings, ⌘Q quits.
 //                                                  Its window in front for some seconds; the pasteboard is put back.
 //   swift mac/tools/walk.swift library-1000        the library's keys on 1 000 made-up rows: arrows, Home, End (the row scrolls into view),
 //                                                  type-ahead, Return renames and Escape cancels, the row menu by VoiceOver
@@ -63,6 +63,8 @@ func tree(_ root: AXUIElement) -> [AXUIElement] {
         guard seen[hash]?.contains(where: { CFEqual($0, element) }) != true else { return }
         seen[hash, default: []].append(element)
         found.append(element)
+        // A scroll bar's arrows are the system's, without names in every app.
+        if text(element, kAXRoleAttribute) == kAXScrollBarRole { return }
         for child in get(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] { visit(child) }
     }
     visit(root)
@@ -116,12 +118,21 @@ let windows = get(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [A
 let library = sheet == "library-1000"
 /// The main window's own alerts and dialogs of today (S26 task 7).
 let alerts = ["S-7-lid-is-closed", "S-7-a-part-is-missing", "S-3-file-unreadable", "S-3-silent-recording", "anonymize"].contains(sheet)
-guard let window = windows.first(where: { text($0, kAXTitleAttribute) == sheet }) ?? (sheet.hasPrefix("S-") || library || alerts || shortcuts ? windows.first : nil) else { stop("No window called \(sheet).") }
-if shortcuts {
+/// A step of onboarding, in the window of its own.
+let onboarding = sheet.hasPrefix("V5-") || sheet.hasPrefix("onboarding-") ? windows.first { text($0, kAXIdentifierAttribute) == "onboarding" } : nil
+guard let window = windows.first(where: { text($0, kAXTitleAttribute) == sheet }) ?? onboarding ?? (sheet.hasPrefix("S-") || library || alerts || shortcuts ? windows.first : nil) else { stop("No window called \(sheet).") }
+if shortcuts || onboarding != nil {
     // Posted keys reach only the active app's key window, and the app cannot take the front from the owner's app by itself.
     // SwiftUI fills in an open dialog's part of the tree only at an activation after a first look at the tree.
     _ = tree(window)
-    AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    let process = AXUIElementCreateApplication(pid)
+    // In front already (nobody uses the Mac): it needs to leave the front first, or there is no activation.
+    if onboarding != nil, (get(process, kAXFrontmostAttribute) as? Bool) == true {
+        AXUIElementSetAttributeValue(process, kAXHiddenAttribute as CFString, kCFBooleanTrue)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        AXUIElementSetAttributeValue(process, kAXHiddenAttribute as CFString, kCFBooleanFalse)
+    }
+    AXUIElementSetAttributeValue(process, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
     RunLoop.current.run(until: Date().addingTimeInterval(1.5))
 }
@@ -210,7 +221,7 @@ func layers() {
         return now.hasPrefix(before) ? now.dropFirst(before.count).trimmingCharacters(in: .whitespaces) : now
     }
     if shortcuts {
-        let n: CGKeyCode = 45, a: CGKeyCode = 0, c: CGKeyCode = 8, v: CGKeyCode = 9, right: CGKeyCode = 124, m: CGKeyCode = 46, h: CGKeyCode = 4, q: CGKeyCode = 12, comma: CGKeyCode = 43, w: CGKeyCode = 13
+        let n: CGKeyCode = 45, a: CGKeyCode = 0, c: CGKeyCode = 8, v: CGKeyCode = 9, right: CGKeyCode = 124, m: CGKeyCode = 46, h: CGKeyCode = 4, q: CGKeyCode = 12, comma: CGKeyCode = 43, w: CGKeyCode = 13, e: CGKeyCode = 14
         let kind = "AXApplicationDialog", running = NSRunningApplication(processIdentifier: pid)
         func share() { if let share = find("Share") { AXUIElementPerformAction(share, kAXPressAction as CFString) }; pause() }
         /// Share is only there with a transcript open: ⌘N (New Recording) would go back to the start page.
@@ -234,6 +245,13 @@ func layers() {
         })
         key(escape)
         check("  the transcript is still open", layer(kind) == nil && transcript(), say(layer(kind)))
+
+        key(e, [.maskCommand, .maskAlternate])
+        let field = find("New title"), old = field.flatMap { text($0, kAXValueAttribute) }
+        check("⌥⌘E opens the row’s field, with its title and the focus", old != nil && focus().map(name) == "New title", say(focus()))
+        key(escape)
+        check("  Escape: the field is gone, the title and the transcript stay", find("New title") == nil && transcript()
+              && all().contains { role($0) == kAXButtonRole as String && name($0).hasPrefix((old ?? "?") + ",") }, say(focus()))
 
         share()
         key(n, .maskCommand)
@@ -361,9 +379,10 @@ func layers() {
         check("  Down lights Move to Trash", focus().map(say) == "AXMenuItem Move to Trash", say(focus()))
         key(escape)
         check("  Escape closes it, focus is back on the list", layer("AXMenu") == nil && onList(), say(focus()))
-        // Last: Return on a recording is the screen's Transcribe, and the library stays locked while it runs.
         key(enter)
-        check("Return on a recording (no title yet): no field", find("New title") == nil && title(chosen()) == "Recording at 09:15")
+        check("Return renames a recording with no transcript too", find("New title").flatMap { text($0, kAXValueAttribute) } == "Recording at 09:15", say(focus()))
+        key(escape)
+        check("  Escape: the field is gone, focus is back on the list", find("New title") == nil && title(chosen()) == "Recording at 09:15" && onList(), say(focus()))
         // A right-click opens the same menu where the pointer is; it needs the real pointer over the row (posted moves give no hover): by hand.
         return
     }

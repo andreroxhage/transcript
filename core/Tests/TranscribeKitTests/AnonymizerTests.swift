@@ -102,7 +102,8 @@ func timesYearsAmountsAndDatesStay(text: String) {
     #expect(Anonymizer.anonymize(saved, people: people) == Transcript.Saved(
         title: "Möte med Person A", language: "Swedish", recording: nil,
         summary: "- Person A ringer Person B [telefon].",
-        turns: [Turn(speaker: "Person A", start: 0, text: "Hej Person B."), Turn(speaker: "Speaker 2", start: 4, text: "Hej Person A!")]))
+        turns: [Turn(speaker: "Person A", start: 0, text: "Hej Person B."), Turn(speaker: "Speaker 2", start: 4, text: "Hej Person A!")],
+        anonymized: true))
 }
 
 @Test func aLabelNeverMakesAHeadingOrATurnHeader() {
@@ -410,6 +411,11 @@ private func leftoverWords(_ text: String, _ people: [Person] = []) -> [String] 
     Anonymizer.leftovers(in: text, people: people).map(\.word)
 }
 
+/// Check These Words: the owner's list, without the ordinary words.
+private func wordsToCheck(_ text: String) -> [String] {
+    Anonymizer.wordsToCheck(in: text, people: []).map(\.word)
+}
+
 @Test func thePromptListsWhatIsFoundSoFarPerKind() {
     let intro = """
     List every person, company and place mentioned by name in this transcript. Put all forms of one person's name in one list \
@@ -605,4 +611,71 @@ private func leftoverWords(_ text: String, _ people: [Person] = []) -> [String] 
     let anonymized = Anonymizer.anonymize(saved, people: [Person(label: "Person A", forms: ["Sara"]), Person(label: "Person B", forms: ["Peter"])])
     #expect(anonymized.turns.map(\.starred) == [true, false])
     #expect(Transcript.highlights(anonymized.turns) == "> Person B ringer.\n> — Person A, 1:05")
+}
+
+@Test func aSurnameTheOwnerKeepsStaysKeptWhenItsFullNameIsFound() {
+    let kept = Person(label: "Person B", forms: ["Holm"], included: false)
+    let merged = Anonymizer.merge([kept], [["Sara Holm"]])
+    #expect(merged.contains(kept))
+    #expect(merged.contains(Person(forms: ["Sara Holm"])))
+}
+
+// An English meeting (the sample "Kickoff with Marlowe Bank"): sentence words, the pronoun, weekdays and acronyms are no names.
+@Test func leftoversSkipOrdinaryEnglishWordsButKeepTheNames() {
+    let text = """
+        # Kickoff with Marlowe Bank
+
+        **Action Items**
+        - Send the ID by Thursday.
+
+        Currently we have three items. Mostly it is the onboarding. Most of it is done. Could you send the ID by Thursday? \
+        Perfect. Sounds good, I will do it. Items for next week: the contract. Priya said the budget is fine, and the CEO agreed. \
+        Okay, Jonas will call Hedda on Monday. Grace thinks it works.
+        """
+    let words = wordsToCheck(text)
+    for ordinary in ["Kickoff", "Action", "Items", "ID", "Thursday", "Currently", "Mostly", "Most", "Could", "Perfect", "Sounds", "I",
+                     "CEO", "Okay", "Monday"] {
+        #expect(!words.contains(ordinary), "\(ordinary) is no name")
+    }
+    for name in ["Marlowe", "Priya", "Jonas", "Hedda", "Grace"] {
+        #expect(words.contains(name), "\(name) is a name")
+    }
+}
+
+// The second look asks the local model about every word left, ordinary or not: only the owner's list leaves ordinary words out (#190).
+@Test func theSecondLookAsksAboutANameThatOnlyOpensSentences() {
+    let text = "Summer opened the call. Currently the budget is fine. Summer will send it on Thursday."
+    let prompt = Anonymizer.checkPrompt(in: text, people: []) ?? ""
+    #expect(prompt.contains("\nSummer: "))
+    #expect(leftoverWords(text).contains("Summer"))
+    #expect(!wordsToCheck(text).contains("Currently"))
+}
+
+// Names that are also English words, and company acronyms, stay when the text writes them as names.
+@Test func leftoversKeepNamesThatAreAlsoWords() {
+    let text = """
+        Summer opened the call. Mark said the plan works, and we asked Summer about the budget. Rose will send it. \
+        SEB and IKEA joined. Hope agreed with Bill. Thanks, see you on Thursday.
+        """
+    let words = wordsToCheck(text)
+    for name in ["Summer", "Mark", "Rose", "SEB", "IKEA", "Hope", "Bill"] {
+        #expect(words.contains(name), "\(name) is a name")
+    }
+    #expect(!words.contains("Thursday"))
+}
+
+// The tagger looks only at the guesses: an English hour stays fast.
+@Test func leftoversReadAnEnglishHourInUnder100Milliseconds() {
+    let openers = ["Currently", "Mostly", "Could", "Perfect", "Sounds", "Items", "Kickoff", "Okay", "Thanks", "Maybe"]
+    let names = ["Priya", "Jonas", "Hedda", "Grace", "Marlowe"]
+    let text = (0..<900).map { n in
+        "Speaker \(n % 4 + 1): \(openers[n % openers.count]) we send the contract to \(names[n % names.count]) by Thursday, I think."
+    }.joined(separator: "\n")
+    #expect(text.utf8.count > 60_000)
+    // The tagger loads its English model on first use, once per run of the app: that load is not what this measures (#190's CI run).
+    _ = Anonymizer.wordsToCheck(in: "Currently Priya will send it. Could Jonas call?", people: [])
+    var found: [Leftover] = []
+    let time = ContinuousClock().measure { found = Anonymizer.wordsToCheck(in: text, people: []) }
+    #expect(time < .milliseconds(ProcessInfo.processInfo.environment["CI"] == nil ? 100 : 300))
+    #expect(Set(found.map(\.word)) == Set(names))
 }

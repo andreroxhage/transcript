@@ -23,18 +23,25 @@ mac/setup.sh
 
 ## Build
 
+Build a test copy with its own bundle id, next to the installed app you use every day:
+
 ```bash
+export TRANSCRIBE_APP=~/Library/Developer/Transcript/run/Transcript.app
 mac/build.sh
 ```
 
-`mac/build.sh --open` restarts the app after the build. To keep an installed copy you use every day, build a separate test copy with its
-own bundle id:
+The test copy keeps its data in `~/Library/Application Support/Transcript-run/` and only reads the speech models from the installed
+app's folder. Set `TRANSCRIBE_NO_SHARED_MODELS=1` to run it without those models, as on a new Mac.
+
+Every `mac/` script uses that copy while `TRANSCRIBE_APP` is set. To replace the installed app with your build, run this in a terminal
+where it is not set:
 
 ```bash
-TRANSCRIBE_APP=~/Library/Developer/Transcript/run/Transcript.app mac/build.sh
+mac/build.sh --install
 ```
 
-Every `mac/` script uses that copy when `TRANSCRIBE_APP` is set. Fix every warning the build prints.
+`mac/build.sh --install --open` also restarts the app. Without `TRANSCRIBE_APP` or `--install`, the script stops and builds nothing.
+Fix every warning the build prints.
 
 ## Where things are
 
@@ -49,6 +56,7 @@ Every `mac/` script uses that copy when `TRANSCRIBE_APP` is set. Fix every warni
 - Unit tests: `swift test --package-path core`
 - Everything a pull request must pass: `mac/tools/check.sh`. It runs the unit tests, the build, end-to-end transcriptions of generated
   Swedish and English audio, and the screenshot checks. `mac/tools/check.sh --quick` runs only the unit tests, the build and the grid lint.
+  It builds and tests the test copy, not the installed app.
 - After a UI change: `mac/tools/snap.sh`, then look at the light and dark screenshots in `/tmp/Transcribe-shots/`.
 
 Test with audio from `mac/tools/make-test-audio.sh`. **Never put a real recording or transcript in a test, an issue or a pull
@@ -65,8 +73,8 @@ CI builds the app, runs the unit tests and scans for secrets on every pull reque
 
 ## No network calls
 
-Transcript works offline. Don't add a network call. The only ones allowed are the model downloads from Hugging Face and the summary
-request to Ollama on the same Mac.
+Transcript works offline. Don't add a network call. The only ones allowed are the model downloads from Hugging Face and requests
+to Ollama on the same Mac: summaries, and downloading a summary model when the user asks.
 
 ## License
 

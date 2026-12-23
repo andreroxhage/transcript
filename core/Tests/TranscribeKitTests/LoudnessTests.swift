@@ -25,6 +25,14 @@ import Testing
         #expect(loudness([0, 0] + Array(repeating: 0.2, count: 40)).value(age: 0) == 0)
     }
 
+    /// What the grille's own envelope hears (`Grille.Envelope`): a level over the room's floor, the same floor the waves use.
+    @Test func theRoomsFloorIsKnown() {
+        #expect(Loudness().floor == 0.04)
+        let room = loudness(Array(repeating: 0.2, count: 30) + [0.6])
+        #expect(abs(room.floor - 0.26) < 1e-9)
+        #expect(abs(room.newest - 0.34) < 1e-9)
+    }
+
     @Test func speechOverRoomNoiseRisesAndAPauseEndsIt() {
         let room = Array(repeating: 0.2, count: 30)
         let speech = Array(repeating: 0.6, count: 8)

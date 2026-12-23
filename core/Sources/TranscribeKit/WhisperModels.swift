@@ -5,12 +5,21 @@ public struct ThisMac: Sendable, Equatable {
     public let memory: UInt64
     public let appleSilicon: Bool
     public let freeDisk: Int64
+    /// What stopped and running downloads have put on the disk, by model name, read with `freeDisk`: it is not needed again.
+    public var fetched: [String: Int64]
+    /// The models downloading now: each had room when it started, and `freeDisk` falls because of it.
+    public var fetching: Set<String> = []
 
-    public init(memory: UInt64, appleSilicon: Bool, freeDisk: Int64) {
+    public init(memory: UInt64, appleSilicon: Bool, freeDisk: Int64, fetched: [String: Int64] = [:]) {
         self.memory = memory
         self.appleSilicon = appleSilicon
         self.freeDisk = freeDisk
+        self.fetched = fetched
     }
+
+    /// The free disk a model's download needs, speech or summary: what is left of it, and 1 GB to spare.
+    func room(for name: String, bytes: Int64) -> Int64 { max(0, bytes - (fetched[name] ?? 0)) + 1_000_000_000 }
+    func hasRoom(for name: String, bytes: Int64) -> Bool { fetching.contains(name) || freeDisk >= room(for: name, bytes: bytes) }
 }
 
 /// How a model fits this Mac. The reason is one sentence for the display.
@@ -54,9 +63,8 @@ public struct WhisperModel: Sendable, Equatable {
         if mac.memory < 2 * memory {
             return .doesNotFit("\(title) needs \(Self.memory(2 * memory)) of memory. This Mac has \(Self.memory(mac.memory)).")
         }
-        let room = bytes + 1_000_000_000
-        if !installed && mac.freeDisk < room {
-            return .doesNotFit("\(title) needs \(Self.disk(room)) free on the disk to download. This Mac has \(Self.disk(mac.freeDisk)) free.")
+        if !installed && !mac.hasRoom(for: name, bytes: bytes) {
+            return .doesNotFit("\(title) needs \(Self.disk(mac.room(for: name, bytes: bytes))) free on the disk to download. This Mac has \(Self.disk(mac.freeDisk)) free.")
         }
         if mac.memory < 4 * memory { return .runsSlowly("Runs slowly with \(Self.memory(mac.memory)) of memory.") }
         if appleSilicon && !mac.appleSilicon { return .runsSlowly("Runs slowly without Apple Silicon.") }
@@ -75,9 +83,15 @@ public struct WhisperModel: Sendable, Equatable {
         return parts.compactMap(\.self).joined(separator: " · ")
     }
 
+    static func memory(_ bytes: UInt64) -> String { Size.memory(bytes) }
+    static func disk(_ bytes: Int64) -> String { Size.disk(bytes) }
+}
+
+/// A model's sizes in words, the same for speech and summary models.
+enum Size {
     // Memory in GiB, so a Mac sold as 8 GB (8 GiB physical) reads "8 GB"; disk and downloads in decimal GB, as Finder shows them.
-    private static func memory(_ bytes: UInt64) -> String { String(format: "%.0f GB", Double(bytes) / Double(1 << 30)) }
-    private static func disk(_ bytes: Int64) -> String { String(format: "%.1f GB", Double(bytes) / 1_000_000_000) }
+    static func memory(_ bytes: UInt64) -> String { String(format: "%.0f GB", Double(bytes) / Double(1 << 30)) }
+    static func disk(_ bytes: Int64) -> String { String(format: "%.1f GB", Double(bytes) / 1_000_000_000) }
 }
 
 /// The Silero voice-activity model whisper.cpp uses to skip silence, downloaded beside the Models folder.
@@ -100,12 +114,17 @@ public enum ModelDownload {
         destination.deletingLastPathComponent().appending(path: ".\(destination.lastPathComponent).partial")
     }
 
+    /// The bytes a stopped or running download has put there.
+    public static func fetched(for destination: URL) -> Int64 {
+        (try? partial(for: destination).resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+    }
+
     /// Downloads `url` to `destination`, reporting the fraction done (0…1). Task cancellation stops it; a failure replaces nothing.
     /// Only a `Range` header is added to a plain GET.
     public static func file(from url: URL, to destination: URL, configuration: URLSessionConfiguration = .default,
                             progress: @escaping @Sendable (Double) -> Void) async throws {
         let partial = partial(for: destination)
-        let offset = (try? partial.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+        let offset = fetched(for: destination)
         var request = URLRequest(url: url)
         if offset > 0 { request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range") }
         let fetch = Fetch(partial: partial, report: progress)

@@ -1,21 +1,38 @@
 import Foundation
 import TranscribeKit
 
-/// The move from the old name's folder and settings to the new name's (S50-D1): copy, check, then switch. The old folder and
-/// the old settings are never changed or deleted. Runs once at launch, before anything reads the library or the settings.
+/// The folder this launch uses, and the owner's app's move from the old name's folder and settings to the new name's (S50-D1): copy,
+/// check, then switch. The old folder and the old settings are never changed or deleted. Runs once at launch, before anything reads
+/// the library or the settings.
 enum DataMove {
     nonisolated static let oldName = "Transcribe", oldBundleID = "com.andreroxhage.transcribe"
 
-    /// The folder this launch uses, and why the move failed, for one alert (D2).
-    nonisolated static let atLaunch: (folder: URL, failure: Failure?) = {
-        let base = URL.applicationSupportDirectory, id = Bundle.main.bundleIdentifier ?? ""
-        // Only the owner's app, opened as an app, moves. Not the test copy (`….run`, mac/build.sh), which shares the owner's folder;
-        // not a binary run outside its app; not a headless run (`--…`) or snapshot mode, which scripts and agents start.
+    /// The folder a launch uses for all it writes, and why the move failed, for one alert (D2). `installedApp`: in a test copy,
+    /// the installed app's folders under the new and the old name. It reads the speech models there and nothing else, and writes nothing.
+    struct Launch {
+        let folder: URL
+        var failure: Failure?
+        var installedApp: (new: URL, old: URL)?
+        /// Where no project and no notes copy of a test copy may be.
+        nonisolated var offLimits: [String] { installedApp.map { [$0.new.path, $0.old.path] } ?? [] }
+    }
+
+    nonisolated static let atLaunch: Launch = {
+        let id = Bundle.main.bundleIdentifier
+        // Only the owner's app, opened as an app, moves: not a headless run (`--…`) or snapshot mode, which scripts and agents start.
         let headless = CommandLine.arguments.dropFirst().contains { $0.hasPrefix("--") } || ProcessInfo.processInfo.environment["APP_SNAPSHOT"] != nil
-        let mayMove = !id.isEmpty && !id.hasSuffix(".run") && !headless
-        if mayMove { copySettings(from: oldBundleID, to: .standard, domain: id) }
-        return folder(old: base.appending(path: oldName), new: base.appending(path: AppInfo.name), mayMove: mayMove)
+        if let id, !headless, !FolderMove.isTestCopy(bundleID: id) { copySettings(from: oldBundleID, to: .standard, domain: id) }
+        return launch(in: .applicationSupportDirectory, name: AppInfo.name, bundleID: id, headless: headless)
     }()
+
+    nonisolated static func launch(in base: URL, name: String, bundleID: String?, headless: Bool) -> Launch {
+        let old = base.appending(path: oldName), new = base.appending(path: name)
+        guard !FolderMove.isTestCopy(bundleID: bundleID) else {
+            return Launch(folder: base.appending(path: FolderMove.name(name, bundleID: bundleID)), installedApp: (new, old))
+        }
+        let used = folder(old: old, new: new, mayMove: !headless)
+        return Launch(folder: used.folder, failure: used.failure)
+    }
 
     /// The old settings into the new store while it is empty. Old window frames come along; they are harmless.
     @discardableResult

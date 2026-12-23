@@ -8,6 +8,10 @@ public struct Loudness {
     /// The last 10 s as they came, and the last 6.4 s above the room's noise: the call strip looks 5 s back, each value over 0.9 s.
     private var levels: [Double] = []
     private var heard: [Double] = []
+    /// The level a voice must pass: the room's noise and a margin, as of the newest sample.
+    public private(set) var floor = 0.04
+    /// The newest sample over `floor`, unsmoothed.
+    public var newest: Double { heard.last ?? 0 }
 
     public init() {}
 
@@ -16,7 +20,8 @@ public struct Loudness {
         levels = levels.suffix(99) + [level]
         // The room is what the quietest tenth of the last 10 s sounds like; capped, so a long talk without a pause still shows.
         let room = min(0.25, levels.sorted()[levels.count / 10])
-        heard = heard.suffix(63) + [max(0, level - max(0.04, room + 0.06))]
+        floor = max(0.04, room + 0.06)
+        heard = heard.suffix(63) + [max(0, level - floor)]
     }
 
     /// `age`: seconds since the newest sample. One sample late, so there is always a next sample to glide to.

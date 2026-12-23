@@ -3,11 +3,16 @@ import TranscribeKit
 
 /// Review before writing: the people the local model found, each with a label, every form and how often it is
 /// replaced, and a switch to keep a name. Then the words that may still be names. Nothing is written until Anonymize there,
-/// or here when the search is done and no word is left to check.
+/// or here when the search is done and no word is left to check. Last, where the copy and its note went.
 struct AnonymizeSheet: View {
     @Environment(AppModel.self) private var model
     @State private var people: [Person]
     @State private var finding: Bool
+    /// The search's step, and when it started: the clock beside it shows that it goes on through a long part.
+    @State private var progress: Anonymizer.Progress?
+    @State private var started = Date.now
+    /// Written: the copy's library item, and its note.
+    @State private var saved: AppModel.SavedCopy?
     /// Why the search failed: the text was not searched.
     @State private var searchError: Failure?
     /// Counts the searches; a new one starts over.
@@ -29,17 +34,20 @@ struct AnonymizeSheet: View {
     /// The label field being edited, by its person's forms.
     @FocusState private var editingLabel: [String]?
 
-    /// With `found`, shows those people and never asks the model; with `copy`, at the check.
-    init(found: [Person]? = nil, searchError: Failure? = nil, copy: AnonymizedCopy? = nil) {
+    /// With `found`, shows those people and never asks the model; with `copy`, at the check; with `progress` or `saved`, as snapshots show them.
+    init(found: [Person]? = nil, searchError: Failure? = nil, copy: AnonymizedCopy? = nil, progress: Anonymizer.Progress? = nil,
+         saved: AppModel.SavedCopy? = nil) {
         _people = State(initialValue: found ?? [])
         _finding = State(initialValue: found == nil)
         _searchError = State(initialValue: searchError)
         _copy = State(initialValue: copy)
+        _progress = State(initialValue: progress)
+        _saved = State(initialValue: saved)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
-            if let copy { check(copy) } else { review }
+            if let saved { done(saved) } else if let copy { check(copy) } else { review }
         }
         .foregroundStyle(Paper.ink)
         // The dialog's own insets are around it.
@@ -49,10 +57,10 @@ struct AnonymizeSheet: View {
             text = model.detectionText
             numbers = Anonymizer.numbers(in: text)
             counts = Anonymizer.counts(people.flatMap(\.forms), in: text)
-            guard finding else { return }
+            guard finding, Snapshot.voice == nil else { return }
             do {
                 // After a failed search, the names the owner added and the labels they edited.
-                people = try await model.findPeople(known: people.isEmpty ? model.knownPeople : people)
+                people = try await model.findPeople(known: people.isEmpty ? model.knownPeople : people) { progress = $0 }
             } catch {
                 guard !Task.isCancelled else { return }
                 searchError = Failure.of(error, problem: "The search for names failed")
@@ -61,8 +69,8 @@ struct AnonymizeSheet: View {
             }
             finding = false
         }
-        // The people and the words are the transcript's that was open.
-        .onChange(of: model.markdownURL) { close() }
+        // The people and the words are the transcript's that was open. Once saved, the copy opens under the sheet.
+        .onChange(of: model.markdownURL) { if saved == nil { close() } }
         .onChange(of: people.map(\.forms)) { counts = Anonymizer.counts(people.flatMap(\.forms), in: text) }
         .ownDialog("Add Name", isOpen: $adding, width: 360, keys: [.cancel(), .init("Add", .ink) {
             let name = name.trimmingCharacters(in: .whitespaces)
@@ -86,10 +94,7 @@ struct AnonymizeSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         if finding {
-            HStack(spacing: Space.sm) {
-                ProgressView().controlSize(.small)
-                Text("Finding names with the local model…").foregroundStyle(Paper.ink2)
-            }
+            searching
         } else {
             if let searchError {
                 problem(searchError)
@@ -131,8 +136,26 @@ struct AnonymizeSheet: View {
         .fontDesign(.rounded)
     }
 
+    /// The Instrument's progress line, as onboarding's download has it: what the search does, how long, and how far.
+    private var searching: some View {
+        let step = progress ?? .init(done: 0, parts: 1)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                // The ruler says it to VoiceOver, with how far.
+                Typeset(step.status, .body, Instrument.ink2).accessibilityHidden(true)
+                Spacer(minLength: Space.sm)
+                TimelineView(.periodic(from: started, by: 1)) { time in
+                    Typeset(Transcript.clock(time.date.timeIntervalSince(started)), .bodyDigits, Instrument.ink2)
+                }
+                .accessibilityHidden(true)
+            }
+            ProgressRuler(step.status, value: step.fraction).frame(height: 26, alignment: .top).clipped() // grid: ok as onboarding's `.ob-ruler`
+        }
+    }
+
     private func searchAgain() {
         finding = true
+        (progress, started) = (nil, .now)
         searchError = nil
         search += 1
     }
@@ -149,7 +172,16 @@ struct AnonymizeSheet: View {
     }
 
     private func write(_ copy: AnonymizedCopy) {
-        if model.write(copy) { return close() }
+        if model.write(copy) {
+            saved = model.savedCopy
+            // Its row in the library is chosen, so the window shows where it went.
+            model.select(saved?.id)
+            // A note that was not written: shown here like a failed save, since the sheet covers the window's alert.
+            writeError = model.error
+            model.error = nil
+            AccessibilityNotification.Announcement(["Anonymized copy saved and opened", writeError?.errorDescription].compactMap(\.self).joined(separator: ". ")).post()
+            return
+        }
         // Here, not in the window's alert: the sheet covers the window.
         writeError = model.error
         model.error = nil
@@ -281,6 +313,47 @@ struct AnonymizeSheet: View {
             }
             .buttonStyle(.primary)
             .keyboardShortcut(.defaultAction)
+        }
+        .fontDesign(.rounded)
+    }
+
+    /// Where the files went: the copy, open and chosen in the library, and its note; each in Finder from here.
+    @ViewBuilder
+    private func done(_ saved: AppModel.SavedCopy) -> some View {
+        Text("Anonymized copy saved")
+            .font(.system(size: 20, weight: .semibold, design: .rounded))
+            .accessibilityAddTraits(.isHeader)
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Space.md, verticalSpacing: Space.md) {
+            GridRow {
+                Text("Library").foregroundStyle(Paper.ink2)
+                // Its file's name: the row's title is the original's.
+                Text(saved.id)
+                    .lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Show Copy in Finder") { if let item = model.library.first(where: { $0.id == saved.id }) { model.showInFinder(item) } }
+                    .secondaryButton()
+            }
+            if let note = saved.note {
+                let folder = note.deletingLastPathComponent()
+                GridRow {
+                    Text("Notes folder").foregroundStyle(Paper.ink2)
+                    // The folder's name only; its path is in the tooltip, as in Settings, and Show Note in Finder opens it.
+                    Text(folder.lastPathComponent)
+                        .lineLimit(1).truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .help(Projects.shown(folder.path))
+                    Button("Show Note in Finder") { NSWorkspace.shared.activateFileViewerSelecting([note]) }
+                        .secondaryButton()
+                }
+            }
+        }
+        .textSelection(.enabled)
+        if let writeError { problem(writeError) }
+        HStack(spacing: Space.md) {
+            Spacer()
+            Button("Done") { close() }
+                .buttonStyle(.primary)
+                .keyboardShortcut(.defaultAction)
         }
         .fontDesign(.rounded)
     }

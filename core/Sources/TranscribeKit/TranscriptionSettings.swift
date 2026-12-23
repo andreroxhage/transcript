@@ -1,18 +1,7 @@
 import Foundation
 
-/// The one line that says what the next transcription uses: "Swedish · Detect speakers".
+/// The language and model the next transcription uses.
 public enum TranscriptionSettings {
-    /// The language and the speakers always; the model only when it is not the language's default, the terms only when there are any.
-    /// Titles come in already readable (Language.title, Format.model): this module has no list of them.
-    public static func line(language: String, languageTitle: String, speakers: Int, model: String, modelTitle: String, terms: Int) -> String {
-        let usual = usualModel(language: language)
-        return [languageTitle,
-                speakers == 0 ? "Detect speakers" : speakers == 1 ? "1 speaker" : "\(speakers) speakers",
-                model == usual ? nil : modelTitle,
-                terms == 0 ? nil : terms == 1 ? "1 term" : "\(terms) terms"]
-            .compactMap(\.self).joined(separator: " · ")
-    }
-
     /// KB-Whisper for Swedish, the general model for every other language.
     public static func usualModel(language: String) -> String { language == "sv" ? "kb-whisper-large" : "whisper-large-v3-turbo" }
 
