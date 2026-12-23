@@ -42,6 +42,18 @@ private let roomy = ThisMac(memory: 32 * gib, appleSilicon: true, freeDisk: 100_
             == .doesNotFit("Whisper Large v3 needs 8 GB of memory. This Mac has 4 GB."))
 }
 
+@Test func aDownloadUnderWayCountsWhatItHasBrought() {
+    let large = WhisperModel.named("whisper-large-v3")!
+    var full = ThisMac(memory: 32 * gib, appleSilicon: true, freeDisk: 1_200_000_000, fetched: ["whisper-large-v3": 2_095_033_483])
+    #expect(large.fit(on: full, installed: false)
+            == .doesNotFit("Whisper Large v3 needs 2.0 GB free on the disk to download. This Mac has 1.2 GB free."))
+    // More on the disk than the catalog says still leaves the 1 GB to spare.
+    full.fetched = ["whisper-large-v3": 4_000_000_000]
+    #expect(large.fit(on: full, installed: false) == .runsWell)
+    (full.fetched, full.fetching) = ([:], ["whisper-large-v3"])
+    #expect(large.fit(on: full, installed: false) == .runsWell)
+}
+
 @Test func aModelRunsSlowlyUnderFourTimesItsMemoryOrWithoutAppleSilicon() {
     let large = WhisperModel.named("whisper-large-v3")!
     #expect(large.fit(on: ThisMac(memory: 8 * gib, appleSilicon: true, freeDisk: 0), installed: true) == .runsSlowly("Runs slowly with 8 GB of memory."))

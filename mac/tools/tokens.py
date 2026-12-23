@@ -268,7 +268,7 @@ EDGE = [  # what is seen: an edge of something pressed or filled in, a state, a 
     # A key's edge: the rim above and beside it, the wall under it.
     ('rim:0/face:0', 'plate bodyFace overFace'), ('rim:1/face:1', 'plate bodyFace overFace'), ('wall:1', 'plate bodyFace overFace'), ('wall:2', 'plate bodyFace overFace'),
     ('rimDown/faceDown', 'plate bodyFace overFace'), ('inkWall', 'plate overFace'), ('coWall', 'plate'), ('inkFace', 'plate overFace faceDown face'), ('coFace', 'plate'),
-    ('openRim/sheet', 'plate'), ('disabledEdge', 'plate'), ('lampOff', 'face:1 faceHover:1 bodyFace'), ('lamp', 'face:1 faceHover:1 faceDown:1 sheet plate arm'), ('track', 'plate deckArm'),
+    ('openRim/sheet', 'plate'), ('disabledEdge', 'plate'), ('lampOff', 'face:1 faceHover:1 bodyFace'), ('lamp', 'face:1 faceHover:1 faceDown:1 sheet plate arm'), ('ready', 'overFace sheet plate'), ('track', 'plate deckArm'),
     ('tick', 'plate'), ('gt', 'glass'), ('gi', 'glass'), ('gc', 'glass'), ('gb', 'glass'), ('idle', 'discInk'), ('dl', 'discInk'), ('discMinute', 'discInk'), ('laneOff', 'glass'), ('hi', 'sheet'),
     *((f'c{i}', 'bodyFace') for i in EIGHT), *((f'g{i}', 'glass') for i in EIGHT), *((f'g{i}', 'discInk') for i in EIGHT),
 ]
@@ -279,7 +279,7 @@ LOW = {
     **{(w, b): 'dark: the rim is the key\'s edge' for w in ('wall:1', 'wall:2') for b in ('plate', 'bodyFace', 'overFace')},
     **{(w, b): 'dark: the cap itself is the edge' for w, b in (('inkWall', 'plate'), ('inkWall', 'overFace'), ('coWall', 'plate'))},
     **{('rimDown/faceDown', b): 'light: a held key, or a latch that is on; its word and lamp say it' for b in ('plate', 'bodyFace')},
-    ('lampOff', 'faceHover:1'): 'dark: only while the pointer is on a latch that is off', ('track', 'plate'): 'both: a strip on H-foundation only',
+    ('track', 'plate'): 'both: a strip on H-foundation only',
     ('track', 'deckArm'): 'both: the arm at rest; its place says it', ('laneOff', 'glass'): 'both: silence in a speaker\'s strip',
     ('hi', 'sheet'): 'both: the playing turn; the playhead, the disc and the lamp say it too',
     ('openRim/sheet', 'plate'): 'both: the edge of the vocabulary in Settings; its white, its shade and its words say it, and focus the ring',
@@ -332,7 +332,7 @@ def elsewhere(style):
             for p in mine.keys() | (first[m].keys() if name != OLD else set()):
                 if mine.get(p) != first[m].get(p): out.append(f'{name} {m}: --{p} is {mine.get(p)}, on {SHEET} {first[m].get(p)}')
         drawn = text[text.index('</helmet>'):]
-        # The app icon (S-11-welcome): its asset's layers and its tile's shadow, drawn by `AppIconTile`, not the Instrument's.
+        # The app icon on `S-11-welcome` (retired for `V5-welcome`): its asset's own colors, not the Instrument's.
         drawn = re.sub(r'<span class="ob-ic[^"]*">.*?</span>', '', drawn, flags=re.S)
         for css in set(re.findall(r'#[0-9A-Fa-f]{6}\b|#[0-9A-Fa-f]{3}\b|rgba\([\d., ]+\)', drawn)):
             if color(rgba(css, str)) not in colors and css not in LATER_DRAWN: out.append(f'{name}: {css} is drawn and no token')
@@ -365,11 +365,11 @@ if '--selftest' in sys.argv:
     # One digit of the board's stylesheet or logic changed: exactly that token must differ.
     for what, old, new, names in (
         ('a color', '--hi:#FBE3C4', '--hi:#FBE3C5', 'light hi'), ('a dark color', '--hi:#5E4227', '--hi:#5E4228', 'dark hi'),
-        ('a gradient\'s color', '#F9F4EA 55%', '#F9F4EB 55%', 'light face'), ('a gradient\'s place', '#5C5247,#4E453B 55%', '#5C5247,#4E453B 56%', 'dark face'),
+        ('a gradient\'s color', '#F3F4F8 55%', '#F3F4F9 55%', 'light face'), ('a gradient\'s place', '#303137,#28292E 55%', '#303137,#28292E 56%', 'dark face'),
         ('a rim\'s alpha', 'rgba(var(--s),.64)', 'rgba(var(--s),.65)', 'light rim'), ('a shadow\'s blur', 'drop-shadow(0 5px 5px rgba(var(--s),.20))', 'drop-shadow(0 5px 6px rgba(var(--s),.20))', 'light ground'),
         ('an inset\'s spread', 'inset 0 -6px 6px -2px rgba(0,0,0,.34)', 'inset 0 -6px 6px -3px rgba(0,0,0,.34)', 'dark bevel'), ('a speaker', '--c7:#E0B87A', '--c7:#E0B87B', 'dark c7'),
         ('a rule', 'color-mix(in srgb,var(--ink) 46%,transparent)}', 'color-mix(in srgb,var(--ink) 47%,transparent)}', 'disabledInk'),
-        ('a drawing', "'#0B0907', hole", "'#0B0908', hole", 'grilleHole'), ('a move', '240ms 90ms', '240ms 80ms', 'moves panelIn'), ('a curve', 'cubic-bezier(.77,0,.175,1);', 'cubic-bezier(.77,0,.18,1);', 'moves'),
+        ('a drawing', "'#09090A', hole", "'#09090B', hole", 'grilleHole'), ('a move', '240ms 90ms', '240ms 80ms', 'moves panelIn'), ('a curve', 'cubic-bezier(.77,0,.175,1);', 'cubic-bezier(.77,0,.18,1);', 'moves'),
         ('a key\'s travel', '.key.l{--h:50px;--t:6px', '.key.l{--h:50px;--t:5px', 'keys large'),
     ):
         text = board(SHEET)

@@ -4,6 +4,7 @@ import TranscribeKit
 
 /// The Instrument's other kinds (docs/design/instrument/SPEC.md "Kinds"; keys are in Keys.swift). Real controls underneath, the boards' look.
 ///   Choice("Speakers", selection: $who, options: [.init("Detect", 0)], look: .track(first: 72))
+///   Choices("Languages in your meetings", selection: $spoken, options: [.init("Swedish", "sv"), .init("English", "en")])
 ///   Field("Name of speaker 1", text: $name, prompt: "Speaker 1")
 ///   SeekRuler("Position", value: $at, length: 44) { "\(clock($0)) of 0:44" }
 ///   ProgressRuler("Progress", value: 0.62)
@@ -34,7 +35,7 @@ private struct Touch<Content: View>: View {
     }
 }
 
-private extension View {
+extension View {
     /// CSS's outline: the focus ring of what does not stand up. `radius`: the control's own.
     func outline(_ shown: Bool, radius: CGFloat, offset: CGFloat) -> some View {
         overlay {
@@ -48,7 +49,9 @@ private extension View {
             }
         }
     }
+}
 
+private extension View {
     /// The same as `keyLook` for a button's words, in a color.
     func words(_ type: TypeStyle, _ ink: Color, gap: CGFloat = 8) -> some View {
         environment(\.keyLook, KeyLook(type: type, gap: gap, ink: ink))
@@ -79,7 +82,11 @@ struct Choice<Value: Hashable>: View {
 
     struct Option {
         let name: String, value: Value, icon: Glyph?
-        init(_ name: String, _ value: Value, icon: Glyph? = nil) { (self.name, self.value, self.icon) = (name, value, icon) }
+        /// In a track: so wide, where the board gives each its own width.
+        let width: CGFloat?
+        init(_ name: String, _ value: Value, icon: Glyph? = nil, width: CGFloat? = nil) {
+            (self.name, self.value, self.icon, self.width) = (name, value, icon, width)
+        }
     }
 
     private let name: String
@@ -100,6 +107,7 @@ struct Choice<Value: Hashable>: View {
         track
             .coordinateSpace(.named("choice"))
             // SwiftUI has no radio button of its own look: what VoiceOver and the keyboard meet lies over it.
+            .accessibilityElement(children: .ignore)
             .accessibilityHidden(true)
             .overlay {
                 Radios(name: name, options: options.map(\.name), chosen: options.firstIndex { $0.value == selection }, tabs: look == .tabs,
@@ -122,7 +130,7 @@ struct Choice<Value: Hashable>: View {
                 // With none chosen, the first has the focus.
                 let ring = (focused || forced == .focus) && (chosen || index == 0 && !options.contains { $0.value == selection })
                 Button { selection = option.value } label: { KeyLabel(option.name, icon: option.icon) }
-                    .buttonStyle(KeyStyle(face: Face(look: look, chosen: chosen, first: index == 0, last: index == options.count - 1, ring: ring)))
+                    .buttonStyle(KeyStyle(face: Face(look: look, chosen: chosen, first: index == 0, last: index == options.count - 1, ring: ring, width: option.width)))
                     .allowsHitTesting(!chosen || look.pressesChosen)
                     .focusable(false)
                     // A snapshot moves the first word that is not chosen, as the boards' step does.
@@ -135,6 +143,8 @@ struct Choice<Value: Hashable>: View {
     private struct Face: ButtonStyle {
         let look: Look
         let chosen, first, last, ring: Bool
+        let width: CGFloat?
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         func makeBody(configuration: Configuration) -> some View { key(configuration).environment(\.keyFocused, ring) }
 
@@ -145,11 +155,13 @@ struct Choice<Value: Hashable>: View {
                     if chosen {
                         KeyFace(size: KeySize(cap: 28, travel: 3, corner: 14, inset: 0, gap: 8, type: .keyOn), tone: .ink, fill: .center, chosen: true)
                             .makeBody(configuration: configuration)
+                            // The cap stands up out of its wall where it is chosen, and goes down it where it was (`keyUp`).
+                            .transition(AnyTransition.opacity.combined(with: .offset(y: 3)).animation(Move.keyUp.animation(reduceMotion: reduceMotion))) // grid: ok a key's travel
                     } else {
                         Word(configuration: configuration)
                     }
                 }
-                .frame(width: first ? width : nil)
+                .frame(width: self.width ?? (first ? width : nil))
             case .tabs:
                 if chosen {
                     KeyFace(size: KeySize(cap: 33, travel: 3, corner: 17, inset: 16, gap: 8, type: .label), tone: .ink, fill: .center, chosen: true)
@@ -307,6 +319,68 @@ private struct Radios: NSViewRepresentable {
     }
 }
 
+// MARK: - Choice of several
+
+/// Any of several: small keys under their group's label, plain when off and ink when on. On, a key stands up as the chosen one of a choice
+/// does: never coral and no lamp, for nothing here is live (a latch's lamp is). Each key is a toggle button and a tab stop of its own, and
+/// Space toggles it; VoiceOver meets them in a group named as the label. They wrap into rows as wide as their place.
+struct Choices<Value: Hashable>: View {
+    private let name: String
+    @Binding private var selection: Set<Value>
+    private let options: [Choice<Value>.Option]
+
+    /// `name`: the group's label, shown above the keys and read by VoiceOver.
+    init(_ name: String, selection: Binding<Set<Value>>, options: [Choice<Value>.Option]) {
+        (self.name, _selection, self.options) = (name, selection, options)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) { // grid: ok the legend's margin
+            Typeset(name, .note, Instrument.ink2).accessibilityHidden(true)
+            // The boards' gap is 10 between caps; a key's wall, 3 under its cap, hangs in it.
+            Rows(columnGap: 8, rowGap: 10 - KeySize.choices.travel) {
+                ForEach(options, id: \.value) { option in
+                    let on = selection.contains(option.value)
+                    Button {
+                        if on { selection.remove(option.value) } else { selection.insert(option.value) }
+                    } label: { KeyLabel(option.name, icon: option.icon) }
+                        .buttonStyle(.key(.choices, on ? .ink : .plain))
+                        .accessibilityAddTraits(on ? [.isToggle, .isSelected] : .isToggle)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(name)
+    }
+
+    /// Left to right, a new row where the next would not fit, as CSS's `flex-wrap`.
+    private struct Rows: Layout {
+        let columnGap, rowGap: CGFloat
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            let places = place(subviews, in: proposal.width ?? .infinity)
+            return CGSize(width: places.map(\.maxX).max() ?? 0, height: places.map(\.maxY).max() ?? 0)
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            for (subview, frame) in zip(subviews, place(subviews, in: bounds.width)) {
+                subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
+            }
+        }
+
+        private func place(_ subviews: Subviews, in width: CGFloat) -> [CGRect] {
+            var out: [CGRect] = [], at = CGPoint.zero, tallest: CGFloat = 0
+            for subview in subviews {
+                let size = subview.sizeThatFits(.unspecified)
+                if at.x > 0, at.x + size.width > width { (at.x, at.y, tallest) = (0, at.y + tallest + rowGap, 0) }
+                out.append(CGRect(origin: at, size: size))
+                (at.x, tallest) = (at.x + size.width + columnGap, max(tallest, size.height))
+            }
+            return out
+        }
+    }
+}
+
 // MARK: - Field
 
 /// What is written in a cut-in box. `problem`: what is wrong with it, for VoiceOver; its edge is heavy then. A change of `focusRequest`
@@ -404,19 +478,76 @@ struct Field: View {
     }
 }
 
+/// A command to copy (`.field.ag-cmd`): a field's well that only shows, in SF Mono. Its Copy key stands beside it. `.sunk`: the V5
+/// boards' form, 28 high, in the onboarding well's own color and cut in, inset 10, cut at its end.
+struct CommandField: View {
+    enum Form { case field, sunk }
+
+    let name: String
+    let command: String
+    var form = Form.field
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let sunk = form == .sunk, corners = Corners(all: sunk ? 14 : 16)
+        Text(command)
+            .lineLimit(1)
+            // The path and `--mcp` at the end matter as much as the start; the V5 boards cut the end, and the tip has it whole.
+            .truncationMode(sunk ? .tail : .middle)
+            .help(command)
+            // As wide as the well's inside, as a field's words are (`textBox`).
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .typeset(command, .code, Instrument.ink)
+            .textSelection(.enabled)
+            .padding(.horizontal, sunk ? 10 : 13) // grid: ok the boards' insets
+            .frame(height: sunk ? 28 : 32)
+            .background {
+                if sunk {
+                    Canvas { context, size in
+                        let box = CGRect(origin: .zero, size: size)
+                        context.fill(corners.path(in: box.offsetBy(dx: 0, dy: 1)), with: .color(Instrument.Onboarding.cutLight))
+                        context.drawLayer { context in
+                            context.clip(to: corners.path(in: box))
+                            context.fill(Path(box), with: .color(Instrument.Onboarding.well))
+                            context.insets(Instrument.Onboarding.fieldCut[scheme], in: box, corners: corners)
+                            if contrast == .increased { context.insets([.inset(0, 0, 0, 1, Instrument.edge)], in: box, corners: corners) }
+                        }
+                    }
+                    .allowsHitTesting(false)
+                } else {
+                    Field.well(corners, scheme)
+                }
+            }
+            .overlay { if !sunk { Ring(corners: corners, width: 1).fill(Instrument.edge, style: FillStyle(eoFill: true)).allowsHitTesting(false) } }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(name)
+            .accessibilityValue(command)
+            .accessibilityAddTraits(.isStaticText)
+    }
+}
+
 // MARK: - Rulers
 
 /// A ruler's ticks, the first part of them lit. `minutes`: a long meeting's, a tick a minute of so many seconds, with the tens in numbers.
 struct Ticks: View {
     let lit: CGFloat
     var minutes: Double?
+    /// The ruler's width, where the lit part may sweep (`ProgressRuler`): its edge then moves by a transform, which animates, not a frame.
+    var fullWidth: CGFloat?
     @Environment(\.onDisplay) private var onDisplay
 
     var body: some View {
         // Both drawings are made once; as the time goes on only the lit one's mask moves.
         TickMarks(lit: false, onDisplay: onDisplay, minutes: minutes).equatable()
             .overlay(alignment: .leading) {
-                TickMarks(lit: true, onDisplay: onDisplay, minutes: minutes).equatable().mask(alignment: .leading) { Rectangle().frame(width: max(0, lit)) }
+                TickMarks(lit: true, onDisplay: onDisplay, minutes: minutes).equatable().mask(alignment: .leading) {
+                    if let fullWidth {
+                        Rectangle().scaleEffect(x: fullWidth > 0 ? max(0, lit) / fullWidth : 0, anchor: .leading)
+                    } else {
+                        Rectangle().frame(width: max(0, lit))
+                    }
+                }
             }
             .overlay(alignment: .topLeading) { if let minutes { MinuteNumbers(length: minutes).equatable() } }
             .frame(height: 40)
@@ -482,14 +613,45 @@ private struct MinuteNumbers: View, Equatable {
 struct ProgressRuler: View {
     private let name: String
     private let value: Double?
+    private let running: Bool
     @State private var width: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(_ name: String, value: Double?) { (self.name, self.value) = (name, value) }
+    /// `running`: work that goes on by itself (a download), so a haze runs along the lit part (`RunningHaze`).
+    init(_ name: String, value: Double?, running: Bool = false) { (self.name, self.value, self.running) = (name, value, running) }
 
     var body: some View {
-        Ticks(lit: value.map { Ruler.lit($0, width: width) } ?? 0)
+        let lit = value.map { Ruler.lit($0, width: width) } ?? 0
+        Ticks(lit: lit, fullWidth: width)
+            // A new value sweeps the lit edge over the ticks, so they light one by one. Keyed on the value, not the lit width: the
+            // first measure of the width (opening a screen) lights them at once.
+            .animation(Move.follow.animation(reduceMotion: reduceMotion), value: value)
+            .overlay(alignment: .leading) { if running, !reduceMotion, lit > 0 { RunningHaze(lit: lit) } }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .accessibilityRepresentation { ProgressView(name, value: value.map { min(1, max(0, $0)) }) }
+    }
+}
+
+/// The board's `.ob-ruler .run`: a band of `Instrument.haze`, 40 pt wide, runs from before the ruler's start to its lit edge in
+/// `Move.haze`, and again. Timed by the clock, so a new step's ruler goes on where the last one was. Snapshots stand it before the
+/// start (out of sight) or at `\.frozenAt`.
+private struct RunningHaze: View {
+    let lit: CGFloat
+    @Environment(\.frozenAt) private var frozenAt
+    private static let band: CGFloat = 40
+
+    var body: some View {
+        TimelineView(.animation(paused: GridProbes.enabled)) { timeline in
+            let ms = GridProbes.enabled ? frozenAt ?? 0 : timeline.date.timeIntervalSinceReferenceDate * 1000
+            let phase = ms.truncatingRemainder(dividingBy: Move.haze.ms) / Move.haze.ms
+            LinearGradient(colors: [.clear, Instrument.haze, .clear], startPoint: .leading, endPoint: .trailing)
+                .frame(width: Self.band)
+                .offset(x: -Self.band + (lit + Self.band) * phase)
+        }
+        .frame(width: lit, alignment: .leading)
+        .clipped()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -653,6 +815,10 @@ struct Opening: View {
                     case .track: (AnyShapeStyle(Instrument.faceDown), Instrument.bevelDown)
                     }
                     context.fill(Path(box), with: .style(fill))
+                    if kind == .display {
+                        context.perforate(box, corner: max(corners.topLeading, face.topLeading))
+                        context.insets(Instrument.plateInset[scheme], in: box, corners: face)
+                    }
                     context.insets(shade[scheme], in: box, corners: face)
                 }
                 context.fill(corners.ring(in: box, width: 1),
@@ -671,10 +837,15 @@ struct Slab: View {
     struct Kind {
         var corner, travel: CGFloat
         var face = Instrument.overFace, bevel = Instrument.overBevel, ground = Instrument.groundOver
+        /// A dialog's insets on it, the boards' own: a sheet's and an alert's 24, what stands over the page without a scrim 20, a tip's
+        /// 9 13 13.
+        var inset = EdgeInsets(top: 24, leading: 24, bottom: 24, trailing: 24)
 
-        static let over = Kind(corner: 30, travel: 5)
+        static let over = Kind(corner: 30, travel: 5, inset: EdgeInsets(top: 20, leading: 20, bottom: 20, trailing: 20))
         static let alert = Kind(corner: 34, travel: 7)
         static let menu = Kind(corner: 22, travel: 4)
+        /// Onboarding's popover (`.tip`, `V5-model`): radius 22 as the native continuous corner (R 22 × 1.528), a menu's wall of 4.
+        static let tip = Kind(corner: 22 * 1.528, travel: 4, inset: EdgeInsets(top: 9, leading: 13, bottom: 13, trailing: 13))
         /// A body has the plate's color, so it never looks like a key.
         static let machine = Kind(corner: 34, travel: 8, face: Instrument.bodyFace, bevel: Instrument.bodyBevel, ground: Instrument.groundBody)
         /// The file's settings, in the display.
@@ -754,6 +925,29 @@ private struct PaperFace: View {
             }
             .background { Sides(shades: Instrument.paperShade) }
             .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Lamps
+
+/// The lamp under the recording's time (`S-2-recording`), as the launch film's: an LED with a pale middle that grades out to its
+/// coral edge, and its light escaping over the display's metal to about two and a half of its radii. No hole or lip round it: lit,
+/// it reads as a light, not a key. Still: it is on for the whole recording.
+struct RecordingLamp: View {
+    var body: some View {
+        Circle()
+            .fill(RadialGradient(stops: [.init(color: Instrument.ledCore, location: 0), .init(color: Instrument.gc, location: 0.8)],
+                                 center: .center, startRadius: 0, endRadius: 8))
+            .frame(width: 16, height: 16)
+            .background {
+                Circle()
+                    .fill(RadialGradient(stops: [.init(color: Instrument.ledGlow, location: 0.4),
+                                                 .init(color: Instrument.ledGlowFar, location: 0.65),
+                                                 .init(color: Instrument.ledGlowFar.opacity(0), location: 1)],
+                                         center: .center, startRadius: 0, endRadius: 20))
+                    .frame(width: 40, height: 40) // grid: ok the film's glow, 2.5 lamp radii
+            }
             .accessibilityHidden(true)
     }
 }
@@ -878,7 +1072,7 @@ struct PrintedFace: ButtonStyle {
                 .words(.key, touch.enabled ? Instrument.ink : Instrument.disabledInk)
                 .padding(.horizontal, 8)
                 .frame(height: height)
-                .background { RoundedRectangle(cornerRadius: 7, style: .circular).fill(on ? Instrument.hi : touch.hover ? Instrument.hover : .clear) } // grid: ok the board's corner
+                .background { RoundedRectangle(cornerRadius: 7, style: .circular).fill(on ? Instrument.hi : touch.pressed ? Instrument.pressTab : touch.hover ? Instrument.hover : .clear) } // grid: ok the board's corner
                 .outline(touch.focus, radius: 7, offset: 1)
         }
     }
@@ -888,12 +1082,52 @@ extension PrimitiveButtonStyle where Self == KeyStyle<PrintedFace> {
     static func printed(height: CGFloat = 28) -> KeyStyle<PrintedFace> { KeyStyle(face: PrintedFace(height: height)) }
 }
 
-/// On or off, printed: lit, with three coral dots, when on.
+/// Copy, printed: `copy` puts the text on the clipboard, then a check stands in its icon's place for a moment, so the click shows.
+/// Every copy key is this one.
+struct CopyKey: View {
+    /// For VoiceOver: Copy Summary.
+    let name: String
+    let copy: () -> Void
+    @State private var copied = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button {
+            copy()
+            withAnimation(Move.copied.animation(reduceMotion: reduceMotion)) { copied = true }
+            AccessibilityNotification.Announcement("Copied").post()
+        } label: { KeyLabel("Copy", icon: copied ? .check : .copy) }
+            .buttonStyle(.printed())
+            .accessibilityLabel(name)
+            .task(id: copied) {
+                guard copied else { return }
+                try? await Task.sleep(for: .seconds(1.5))
+                withAnimation(Move.copied.animation(reduceMotion: reduceMotion)) { copied = false }
+            }
+    }
+}
+
+/// On or off, printed: lit, with three coral dots, when on. `star`: a star in the dots' place, coral when on, for Starred: its dots
+/// off read as a ⋯ menu beside the word.
 struct PrintedLatch: ToggleStyle {
+    var star = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func makeBody(configuration: Configuration) -> some View {
-        Button { configuration.isOn.toggle() } label: {
+        Button {
+            // A click strikes the star in; the shortcut and Undo change the value without this, so at once.
+            if star {
+                withAnimation(Move.copied.animation(reduceMotion: reduceMotion)) { configuration.isOn.toggle() }
+            } else {
+                configuration.isOn.toggle()
+            }
+        } label: {
             HStack(spacing: 8) {
-                Lamp(on: configuration.isOn)
+                if star {
+                    StarGlyph(on: configuration.isOn, off: Instrument.ink2).accessibilityHidden(true)
+                } else {
+                    Lamp(on: configuration.isOn)
+                }
                 configuration.label
             }
         }
@@ -904,6 +1138,7 @@ struct PrintedLatch: ToggleStyle {
 
 extension ToggleStyle where Self == PrintedLatch {
     static var printed: PrintedLatch { .init() }
+    static var printedStar: PrintedLatch { .init(star: true) }
 }
 
 /// A word in blue: a time, Show All. Its words are a `Typeset`.
@@ -936,9 +1171,11 @@ extension PrimitiveButtonStyle where Self == KeyStyle<LinkFace> {
 /// A turn's star. `shown`: the pointer is on its turn; on, and with keyboard focus, it always shows.
 struct StarStyle: ToggleStyle {
     var shown: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
-        Button { configuration.isOn.toggle() } label: { configuration.label }
+        // A click strikes the star in; the shortcut and Undo change the value without this, so at once.
+        Button { withAnimation(Move.copied.animation(reduceMotion: reduceMotion)) { configuration.isOn.toggle() } } label: { configuration.label }
             .buttonStyle(KeyStyle(face: Face(on: configuration.isOn, shown: shown)))
             .accessibilityAddTraits(configuration.isOn ? [.isToggle, .isSelected] : .isToggle)
     }
@@ -948,12 +1185,27 @@ struct StarStyle: ToggleStyle {
 
         func makeBody(configuration: Configuration) -> some View {
             Touch(pressed: configuration.isPressed) { touch in
-                GlyphImage(on ? .starOn : .star)
-                    .foregroundStyle(on ? Instrument.lamp : touch.hover ? Instrument.ink : Instrument.ink2)
+                StarGlyph(on: on, off: touch.hover ? Instrument.ink : Instrument.ink2)
                     .opacity(on || shown || touch.focus ? 1 : 0)
                     .frame(width: 28, height: 28)
                     .outline(touch.focus, radius: 6, offset: 2)
             }
+        }
+    }
+}
+
+/// A star, outlined or coral. Changed in an animation (a click), the new one takes the old one's place as Copy's check does (`KeyLabel`).
+private struct StarGlyph: View {
+    let on: Bool
+    let off: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            GlyphImage(on ? .starOn : .star)
+                .foregroundStyle(on ? Instrument.lamp : off)
+                .id(on)
+                .transition(.givesWay(reduceMotion))
         }
     }
 }
@@ -976,7 +1228,7 @@ extension View {
         .padding(.horizontal, 11) // grid: ok the board's inset
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: 30) // grid: ok the board's line
-        .background { if lit { RoundedRectangle(cornerRadius: 14 / 1.528, style: .continuous).fill(Instrument.ink) } } // grid: ok the board's corner
+        .background { if lit { RoundedRectangle(cornerRadius: Instrument.litLine, style: .continuous).fill(Instrument.ink) } } // grid: ok the board's corner
     }
 }
 
@@ -1090,6 +1342,7 @@ struct LibraryCard: View {
         let pressed: Bool
         @Environment(\.appearsActive) private var active
         @Environment(\.colorScheme) private var scheme
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         private static let size = KeySize(cap: 44, travel: 3, corner: 18, inset: 0, gap: 0, type: .row)
         private static let corners = Corners(all: 18)
@@ -1175,13 +1428,18 @@ struct LibraryCard: View {
         private var first: String { row.statusFirst ? row.status : row.detail }
         private var second: String { row.statusFirst ? row.detail : row.status }
 
-        @ViewBuilder private var mark: some View {
+        private var mark: some View {
             let color = row.chosen ? active ? Instrument.onInk : Instrument.plate : row.live ? Instrument.lamp : Instrument.ink2
-            if let ring = row.ring {
-                StageRing(ring: ring).foregroundStyle(color)
-            } else {
-                GlyphImage(row.icon).foregroundStyle(color)
+            return ZStack {
+                if let ring = row.ring {
+                    StageRing(ring: ring).foregroundStyle(color).transition(.opacity)
+                } else {
+                    // When the work ends the ring gives way to the icon, as Copy's icon to its check (`KeyLabel`).
+                    GlyphImage(row.icon).foregroundStyle(color).transition(.givesWay(reduceMotion))
+                }
             }
+            // Only on the mark, keyed on the ring's end: a row that opens or scrolls in shows its mark at once.
+            .animation(Move.copied.animation(reduceMotion: reduceMotion), value: row.ring == nil)
         }
 
         /// The part of a title before its last comma, comma included; all of it if it has none.

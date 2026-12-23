@@ -28,10 +28,10 @@ enum Format {
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.undoManager) private var undoManager
     @AppStorage("sidebarHidden") private var sidebarHidden = false
-    @AppStorage("whisperModel") private var whisperModel = "kb-whisper-large"
-    @AppStorage("ollamaModel") private var ollamaModel = "gemma4:12b"
     /// SPEC.md "Window sizes": the stage is under 1010.
     @State private var small = false
     @State private var shownBeforeSmall = true
@@ -57,14 +57,12 @@ struct ContentView: View {
         }
         // Its inside keeps the old look until S31 (Anonymize); the frame is the Instrument's.
         .ownDialog("Anonymize Transcript", isOpen: $model.anonymizing, width: 600) {
-            AnonymizeSheet(found: Snapshot.people, searchError: Snapshot.searchError, copy: Snapshot.anonymizedCopy)
+            AnonymizeSheet(found: Snapshot.people, searchError: Snapshot.searchError, copy: Snapshot.anonymizedCopy,
+                           progress: Snapshot.searchProgress, saved: Snapshot.savedCopy)
         }
-        // The first launch (S48). Escape and a click outside end it, as Close does.
-        .ownDialog(model.onboarding.map(OnboardingDialog.name) ?? "",
-                   isOpen: Binding(get: { model.onboarding != nil }, set: { if !$0 { model.endOnboarding() } }),
-                   width: model.onboarding.map(OnboardingDialog.width) ?? 560,
-                   keys: model.onboarding.map { OnboardingDialog.keys($0, model: model, chosen: whisperModel, summaryModel: ollamaModel) } ?? []) {
-            if let step = model.onboarding { OnboardingDialog(step: step) }
+        // Suggested fixes (#168).
+        .ownDialog("Suggested Fixes", isOpen: $model.reviewingFixes, width: 600, keys: FixesSheet.keys(model, undoManager: undoManager)) {
+            FixesSheet()
         }
         // Each failure has its own title (the problem) and message (the fix), S12-D2. Last, so it stands over a dialog.
         .ownAlert(model.error?.failureReason ?? model.error?.errorDescription ?? "",
@@ -85,14 +83,21 @@ struct ContentView: View {
         .onDrop(of: [.fileURL], delegate: FileDrop(model: model))
         .onAppear {
             model.refreshLibrary()
+            model.watchRecordFacts()
+            // Onboarding has handed over: the app may quit with its last window again.
+            (MenuBar.mainOpen, OnboardingWindow.handingOver) = (true, false)
         }
+        .onDisappear { MenuBar.mainOpen = false }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshLibrary()
         }
+        // A drive with the project's folder is plugged in or ejected while the app is in front.
+        .onChange(of: ProjectStore.shared.unavailable) { model.refreshLibrary() }
         // Quit can end the app before the name field's focus loss reaches its save.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.commitNames() }
         .task { Snapshot.runIfRequested(model: model, openSettings: openSettings) }
-        .task { if model.onboarding != nil { await model.checkSummaries() } }
+        // Get Model… and snapshot mode's `V5-*` states: onboarding's own window, beside this one (ADR 0004).
+        .onChange(of: model.onboarding != nil) { _, shows in if shows { openWindow(id: "onboarding") } }
     }
 
     private var showsTranscript: Bool { model.showsTranscript }
@@ -249,41 +254,34 @@ struct StartView: View {
     }
 }
 
-/// What the next transcription uses, in one line on the start page's display.
-struct SettingsLine: View {
-    @Environment(AppModel.self) private var model
-    @AppStorage("language") private var language = "sv"
-    @AppStorage("whisperModel") private var whisperModel = "kb-whisper-large"
-    @AppStorage("vocabulary") private var vocabulary = ""
-
-    var body: some View {
-        let line = TranscriptionSettings.line(language: language, languageTitle: Language.title(language),
-                                              speakers: model.speakerCount, model: whisperModel,
-                                              modelTitle: Format.model(whisperModel), terms: Vocabulary.terms(from: vocabulary).count)
-        Typeset(line, .bodyDigits, Instrument.gd)
-            .lineLimit(1)
-            .accessibilityLabel(line.replacing(" · ", with: ", "))
-    }
-}
-
-/// The start page's keys (boards `S-1-start`, `S-1-settings`, `S-10-small-start`): the microphone, its test, the settings, and Record.
+/// The start page's keys (boards `S-1-start`, `S-1-settings`, `S-10-small-start`): the microphone, its test and the settings on the left,
+/// Record alone on the right.
 /// The microphone opens only while the Test Microphone dialog shows, never because the screen shows (DESIGN.md "The moments").
 private struct StartKeys: View {
+    @AppStorage("sidebarHidden") private var sidebarHidden = false
     @Environment(AppModel.self) private var model
     let small: Bool
     @AppStorage("microphone") private var microphone = ""
     @AppStorage(CallAudio.key) private var computerAudio = true
     @State private var microphones = Microphone.inputs
     private let check = MicrophoneCheck.shared
+    /// Where Test Microphone's and Settings' dialogs open (the boards' place): over the page, 180 from its left edge and 16 above the
+    /// key row.
+    private var dialogPlace: DialogPlace {
+        .over(.bottomLeading, EdgeInsets(top: 0, leading: (sidebarHidden ? 0 : FrameSize.sidebar) + 180, bottom: 96, trailing: 0)) // grid: ok the board's place
+    }
 
     var body: some View {
         @Bindable var model = model
+        let gate = model.recordGate
         let key = small ? ContentView.smallKey : .regular
         // Small: these keep their words and the microphone's pop-up shortens. Not in a large window: there a row wider than the window
         // would hold the window's content wide, and it would never become Small.
         // Small: the board's pop-up sets its words on a 36 pt line.
         let pop = small ? { var size = key; size.type = .keySmallWindow; return size }() : key
-        KeyPicker("Microphone", selection: $microphone, options: [.init("System Default", "")] + microphones.map { .init($0.name, $0.id) },
+        // A chosen microphone that is unplugged: Record uses the Mac's default, and the pop-up says so (S58 case 8a).
+        let chosen = Binding { microphones.contains { $0.id == microphone } ? microphone : "" } set: { microphone = $0 }
+        KeyPicker("Microphone", selection: chosen, options: [.init("System Default", "")] + microphones.map { .init($0.name, $0.id) },
                   size: pop, icon: .microphone, shortens: small)
         // Closed here, not in the dialog's onDisappear: that runs late and could stop the session a new recording just opened.
         let testing = Binding(get: { model.testingMicrophone }, set: { model.testingMicrophone = $0; if !$0 { check.close() } })
@@ -293,21 +291,30 @@ private struct StartKeys: View {
             .opens(testing)
             .accessibilityLabel("Test Microphone")
             .help("Open the microphone and watch its level")
-            // The board's place: over the page, 180 from its left edge and 16 above the key row.
-            .ownDialog("Test Microphone", isOpen: testing, width: 400,
-                       at: .over(.bottomLeading, EdgeInsets(top: 0, leading: FrameSize.sidebar + 180, bottom: 96, trailing: 0))) { // grid: ok the board's place
+            // Off where it could not hear anything (S58): no access, no device, the lid closed.
+            .disabled(!(gate.reason?.testMicrophoneOn ?? true))
+            .ownDialog("Test Microphone", isOpen: testing, width: 400, at: dialogPlace) {
                 MicrophoneTestDialog(microphone: microphone, computerAudio: computerAudio)
             }
-        Spacer(minLength: 0)
         Button { model.editingSettings = true } label: { KeyLabel("Settings", icon: .settings) }
             .buttonStyle(.key(key, held: model.editingSettings))
             .fixedSize(horizontal: small, vertical: false)
             .opens($model.editingSettings)
             .accessibilityLabel("Transcription Settings")
-            .help("Choose the language, model, speakers and vocabulary")
-            // The board's place: over the page, 20 from the window's right edge and 16 above the key row.
-            .ownDialog("Settings", isOpen: $model.editingSettings, width: 380,
-                       at: .over(.bottomTrailing, EdgeInsets(top: 0, leading: 0, bottom: 96, trailing: 20))) { TranscriptionSettingsSheet() } // grid: ok the board's place
+            .help("Choose the language, model, speakers, vocabulary and context")
+            // Settings stands in the left group with the microphone and its test, so Record stands alone on the right (owner, 2026-12-19).
+            .ownDialog("Settings", isOpen: $model.editingSettings, width: 380, at: dialogPlace) { TranscriptionSettingsSheet() }
+        Spacer(minLength: 0)
+        // The fix the app can open, left of Record (S58). Record off: it is the main action, ink, and Return presses it.
+        if let fix = gate.reason?.fix {
+            Button { model.open(fix) } label: { KeyLabel(fix.title) }
+                .buttonStyle(.key(key, gate.recordOn ? .plain : .ink))
+                // Its words whole: the board's row has room for them (`S-1-no-sound`).
+                .fixedSize(horizontal: true, vertical: false)
+                .keyboardShortcut(gate.recordOn ? nil : .defaultAction)
+                // Its short words beside the line about the microphone; VoiceOver hears it alone.
+                .accessibilityLabel(fix == .checkMicrophoneAccess ? "Check Microphone Access" : fix.title)
+        }
         Button {
             // Record takes the microphone over: the test lets go first.
             check.close()
@@ -315,8 +322,21 @@ private struct StartKeys: View {
         } label: { KeyLabel("Record", icon: .record, iconSize: 14) }
             .buttonStyle(.key(small ? ContentView.smallRecordKey : .large, .coral, fill: .center))
             .frame(width: small ? 172 : 250) // grid: ok SPEC.md "Window sizes": the main key
-            .keyboardShortcut(.defaultAction)
-            .disabled(!check.status.isEmpty || ProjectStore.shared.unavailable)
+            .keyboardShortcut(gate.recordOn ? .defaultAction : nil)
+            .disabled(!gate.recordOn)
+            .accessibilityHint(gate.recordOn ? "" : gate.reason?.status ?? "")
+            .help(gate.recordOn ? "" : gate.reason?.status ?? "")
+            // The lid and the disk change without a word to the app: read them every 2 s, only while their block shows.
+            .task(id: gate.checksAgain) {
+                while gate.checksAgain, (try? await Task.sleep(for: .seconds(2))) != nil { model.refreshRecordFacts() }
+            }
+            .onChange(of: gate.reason?.status) { _, status in
+                // Off without words (busy, the test, the folder) is not Ready.
+                if let status { AccessibilityNotification.Announcement(status).post() }
+                else if model.recordGate == .ready { AccessibilityNotification.Announcement("Ready").post() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)) { _ in microphones = Microphone.inputs }
+            .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)) { _ in microphones = Microphone.inputs }
             .task(id: model.testingMicrophone ? microphone : nil) {
                 if model.testingMicrophone { await check.open(microphone) }
             }
@@ -335,7 +355,7 @@ private struct TranscriptionSettingsSheet: View {
     @Environment(\.openSettings) private var openSettings
     @AppStorage("language") private var language = "sv"
     @AppStorage("whisperModel") private var whisperModel = "kb-whisper-large"
-    @AppStorage("vocabulary") private var vocabulary = ""
+    private var vocabulary: String { ProjectStore.shared.vocabulary }
 
     var body: some View {
         @Bindable var model = model
@@ -364,6 +384,9 @@ private struct TranscriptionSettingsSheet: View {
                     .buttonStyle(.key(.small))
                     .accessibilityLabel("Edit Vocabulary")
             }
+        }
+        line("Context") {
+            ContextField().frame(width: 220) // grid: ok the pop-up keys' column
         }
     }
 
@@ -433,7 +456,7 @@ private struct FileDrop: DropDelegate {
     let model: AppModel
 
     func validateDrop(info: DropInfo) -> Bool {
-        !model.busy && model.recordingStarted == nil && info.hasItemsConforming(to: [.fileURL])
+        model.canOpenFile && info.hasItemsConforming(to: [.fileURL])
     }
 
     func dropEntered(info: DropInfo) {
@@ -456,7 +479,7 @@ private struct FileDrop: DropDelegate {
         defer { model.dropping = nil }
         guard model.dropping == .file, let file = info.itemProviders(for: [.fileURL]).first else { return false }
         url(file) { url in
-            if AppModel.opens(url), !model.busy, model.recordingStarted == nil { model.open(url) }
+            if AppModel.opens(url), model.canOpenFile { model.open(url) }
         }
         return true
     }
@@ -514,6 +537,7 @@ private struct Played: View {
 
 /// The key row while recording (board `S-2-recording`): Stop Recording alone. The silence warning is on the display (`S-2-silent`).
 private struct RecordingKeys: View {
+    @AppStorage("sidebarHidden") private var sidebarHidden = false
     @Environment(AppModel.self) private var model
     let small: Bool
     /// Stop comes in after the rest (DESIGN.md "Motion"); not when the recording started from the keyboard.
@@ -521,6 +545,18 @@ private struct RecordingKeys: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        @Bindable var model = model
+        // Names learned after the meeting started (#167); the other settings stay as they were.
+        Button { model.editingContext = true } label: { KeyLabel("Context") }
+            .buttonStyle(.key(small ? ContentView.smallKey : .regular, held: model.editingContext))
+            .fixedSize(horizontal: small, vertical: false)
+            .opens($model.editingContext)
+            .help("Say who takes part and what the recording is about (Option-Command-K)")
+            .ownDialog("Context", isOpen: $model.editingContext, width: 380,
+                       at: .over(.bottomLeading, EdgeInsets(top: 0, leading: (sidebarHidden ? 0 : FrameSize.sidebar) + 20, bottom: 96, trailing: 0))) { // grid: ok as Test Microphone's
+                ContextField()
+            }
+            .onDisappear { model.editingContext = false }
         Spacer()
         // Under the pointer where Record was: the second click of Record's double-click.
         Button { if !AppModel.secondClick { Task { await model.toggleRecording() } } } label: { KeyLabel("Stop Recording", icon: .stop, iconSize: 14) }
@@ -575,7 +611,7 @@ struct LibraryList: View {
         return LibraryGroups.group(model.library, date: \.date, now: .now, calendar: .current)
     }
 
-    private var locked: Bool { model.busy || model.recordingStarted != nil }
+    private var locked: Bool { !model.canOpenFile }
 
     var body: some View {
         @Bindable var model = model
@@ -610,6 +646,7 @@ struct LibraryList: View {
             .scrollIndicators(.hidden)
             .fadesOut()
             .focusable(interactions: .edit)
+            .accessibilityLabel("Library")
             .focused($focused)
             .focusEffectDisabled()
             .onMoveCommand { direction in
@@ -619,7 +656,20 @@ struct LibraryList: View {
                 choose(direction == .down ? at.map { min($0 + 1, items.count - 1) } ?? 0 : at.map { max($0 - 1, 0) } ?? items.count - 1, of: items, scroller)
             }
             .onKeyPress(phases: .down) { press in key(press, groups.flatMap(\.items), scroller) }
-            .onChange(of: focused) { if !focused { byKeyboard = false } }
+            // A search result opens the find bar without its focus: Escape closes it from the list too.
+            .onExitCommand { model.finding = false }
+            // Focus that came with Tab shows the ring at once.
+            .onChange(of: focused) { byKeyboard = focused && NSApp.currentEvent?.type == .keyDown }
+            // A project switch or move takes the row being renamed away, and with it the field that would end the rename.
+            .onChange(of: model.library.map(\.id)) { if let renaming, !model.library.contains(where: { $0.id == renaming }) { self.renaming = nil } }
+            // A row chosen from elsewhere (Show Original, a saved anonymized copy) comes into view.
+            .onChange(of: model.selection) { if let id = model.selection { scroller.scrollTo(id) } }
+            .onChange(of: model.renameRequests) {
+                // Not a row the search hides: its field would never show, nor end.
+                guard let item = model.item, model.canRename(item), groups.contains(where: { $0.items.contains { $0.id == item.id } }) else { return }
+                scroller.scrollTo(item.id)
+                renaming = item.id
+            }
         }
         .onAppear {
             // A right-click or Control-click on a row opens its menu where the pointer is; SwiftUI has only the system's context menu.
@@ -683,14 +733,14 @@ struct LibraryList: View {
     /// Home, End, Return renames, letters choose the next title that starts with them.
     private func key(_ press: KeyPress, _ items: [LibraryItem], _ scroller: ScrollViewProxy) -> KeyPress.Result {
         // The rename field is in the list: its keys are its own.
-        guard !locked, renaming == nil, !items.isEmpty, press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
+        // Locked, only the file being transcribed takes a new title.
+        guard !locked || press.key == .return, renaming == nil, !items.isEmpty, press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
         let at = items.firstIndex { $0.id == model.selection }
         switch press.key {
         case .home: choose(0, of: items, scroller)
         case .end: choose(items.count - 1, of: items, scroller)
         case .return:
-            // A recording has no title yet: Return stays the screen's (Transcribe).
-            guard let at, Self.renamable(model.stage(of: items[at])) else { return .ignored }
+            guard let at, model.canRename(items[at]) else { return .ignored }
             renaming = items[at].id
         default:
             guard press.characters.count == 1, let letter = press.characters.first, !letter.isNewline,
@@ -707,6 +757,7 @@ struct LibraryList: View {
     private func choose(_ index: Int, of items: [LibraryItem], _ scroller: ScrollViewProxy) {
         byKeyboard = true
         model.select(items[index].id)
+        model.find(query)
         scroller.scrollTo(items[index].id)
     }
 
@@ -723,9 +774,6 @@ struct LibraryList: View {
         guard let at = Snapshot.movingAt, let shown = shownMenu else { return nil }
         return (shown.item, at)
     }
-
-    /// What has a title of its own to rename.
-    private static func renamable(_ stage: LibraryStage) -> Bool { [.transcribed, .summarized, .anonymized].contains(stage) }
 
     private func row(_ item: LibraryItem, byDay: Bool) -> some View {
         let stage = model.stage(of: item)
@@ -748,8 +796,10 @@ struct LibraryList: View {
             byKeyboard = false
             focused = true
             model.select(item.id)
+            model.find(query)
         }
-        .disabled(locked)
+        // Its field can be written in while its file is transcribed.
+        .disabled(locked && renaming != item.id)
         .help(item.displayTitle)
         // Onto a project under the key (S56-G5). Not a file: the window's own drop opens files.
         .onDrag {
@@ -1114,9 +1164,6 @@ struct TranscriptView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.frozenAt) private var frozenAt
-    @State private var editingTitle = false
-    /// Focus leaving saves only a changed title: opening a transcript must not rewrite it.
-    @State private var titleBefore = ""
     /// The turn at the top of the page (nil above the turns): a long meeting follows the playback.
     @State private var top: Int?
     @State private var scrolled = false
@@ -1169,12 +1216,18 @@ struct TranscriptView: View {
                         .onChange(of: model.follow) { follow(reader) }
                         .onChange(of: model.starredOnly) { follow(reader, toggled: true) }
                         .onAppear { follow(reader, toggled: true) }
+                        // Also when the page appears: a library search's result opens at its match.
+                        .task(id: model.findJumps) { jump(reader) }
                         // A closing page empties at once: a scrolled page that animated back to its top while it faded out stayed in the window, unseen.
                         .transaction(value: model.markdownURL) { $0.animation = nil }
                 }
                     .frame(width: paper)
                     .frame(maxHeight: .infinity)
                     .paper()
+                    .overlay(alignment: .topTrailing) {
+                        // Under the running head while it shows.
+                        if model.finding { FindBar().padding(.top, long && scrolled ? 60 : 12).padding(.trailing, 16) } // grid: ok over the paper's corner
+                    }
                     // Tab reads the whole paper, then the machine: not by height across both while the page scrolls.
                     .focusSection()
                     .overlay(alignment: .trailing) { PaperCast().offset(x: 16) } // grid: ok the cast lies right of the paper
@@ -1220,19 +1273,26 @@ struct TranscriptView: View {
 
     /// The lazy stack corrects itself within 250 ms. A page not where it aimed by then (`moved`) was moved by the owner meanwhile.
     /// The top and the starred turns are aimed once more then: after a long jump the first aim used rows' guessed heights.
-    private func aim(_ reader: ScrollViewProxy, at target: Int, moved: @escaping () -> Bool = { false }) {
+    private func aim(_ reader: ScrollViewProxy, at target: Int, anchor: UnitPoint = .top, settle: Bool = false, moved: @escaping () -> Bool = { false }) {
         aiming = true
         aims += 1
         // A turn is below the title: the page is scrolled, also when it was there already and reports no move.
         scrolled = target != Self.pageTop
-        reader.scrollTo(target, anchor: .top)
+        reader.scrollTo(target, anchor: anchor)
         Task { [aims] in
             try? await Task.sleep(for: .milliseconds(250))
             guard aims == self.aims else { return }
-            if target < 0 { reader.scrollTo(target, anchor: .top) }
+            if target < 0 || settle { reader.scrollTo(target, anchor: anchor) }
             aiming = false
             if moved() { owner() }
         }
+    }
+
+    /// Find in Transcript: the current match a third down the page; in a long meeting fourth, as the playing turn, where the
+    /// model's follow keeps it.
+    private func jump(_ reader: ScrollViewProxy) {
+        guard let match = model.currentMatch else { return }
+        if long { aim(reader, at: Follow.fourth(match.turn), settle: true) } else { aim(reader, at: match.turn, anchor: UnitPoint(x: 0, y: 0.3), settle: true) }
     }
 
     /// Only the owner's scroll (wheel, keys, scroller, VoiceOver) stops following; the page's own never does.
@@ -1248,9 +1308,7 @@ struct TranscriptView: View {
             Color.clear.frame(height: 0).id(Self.pageTop)
             // Wraps: a one-line field kept the width of a long title ("Recording 2026-11-08 09.40.18"), cut it off,
             // and pushed the sidebar and the speakers out of a small window when switching to this transcript.
-            InPlaceField(name: "Title", text: $model.title, style: .title, editing: $editingTitle) { if model.title != titleBefore { model.saveTitle() } }
-                .onChange(of: editingTitle) { if editingTitle { titleBefore = model.title } }
-                .accessibilityLabel("Title")
+            PageTitle(style: .title)
                 .help("Click to rename")
                 .padding(.top, 40 - Self.cut) // grid: ok the board's 40 with the content margin
             Typeset(metadata, .bodyDigits, Instrument.ink2)
@@ -1276,6 +1334,7 @@ struct TranscriptView: View {
             }
             summary
                 .padding(.top, 16)
+            FixesNote()
             Instrument.separator.frame(height: 1)
                 .padding(.top, 18) // grid: ok the board's rule
                 .accessibilityHidden(true)
@@ -1335,15 +1394,16 @@ struct TranscriptView: View {
     }
 
     private var summary: some View {
+        let empty = !model.summarizing && model.summaryError == nil && model.summary.isEmpty
         let copies = !model.busy && !model.summarizing && model.summaryError == nil && !model.summary.isEmpty
         return VStack(alignment: .leading, spacing: 0) {
-            // As high as its label when no Copy stands beside it (`S-5-*`).
-            head("Summary", height: copies ? 28 : 18) { // grid: ok the board's label and printed control
-                if copies {
-                    Button { model.copy(model.summary) } label: { KeyLabel("Copy", icon: .copy) }
-                        .buttonStyle(.printed())
-                        .help("Copy the summary")
-                        .accessibilityLabel("Copy Summary")
+            // As high as its label when no Copy stands beside it (`S-5-*`). None over Summarize: there is no summary yet.
+            if !empty {
+                head("Summary", height: copies ? 28 : 18) { // grid: ok the board's label and printed control
+                    if copies {
+                        CopyKey(name: "Copy Summary") { model.copy(model.summary) }
+                            .help("Copy the summary")
+                    }
                 }
             }
             if model.summarizing {
@@ -1377,7 +1437,6 @@ struct TranscriptView: View {
                     // One summary at a time: another transcript's may be on its way.
                     .disabled(model.busy || model.summarizingURL != nil)
                     .help("Write a short summary with the local model (Shift-Command-R)")
-                    .padding(.top, 4)
             } else {
                 SummaryText(markdown: model.summary)
                     .padding(.top, 6) // grid: ok the board's list
@@ -1431,10 +1490,46 @@ private struct StarredOnly: View {
         @Bindable var model = model
         let stars = model.turns.count(where: \.starred)
         Toggle(isOn: $model.starredOnly) { KeyLabel(stars == 0 ? "Starred" : "Starred \(stars)") }
-            .toggleStyle(.printed)
+            .toggleStyle(.printedStar)
             .accessibilityLabel("Starred Only")
             .accessibilityValue(stars == 0 ? "" : "\(stars) starred")
             .help("Show only the starred turns (Option-Command-S)")
+    }
+}
+
+/// Find in Transcript (Command-F), over the paper's top right: the words, which match of how many, back and on, and Done.
+/// Return goes on, Escape closes it.
+private struct FindBar: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        let count = model.matches.count
+        let words = model.findText.trimmingCharacters(in: .whitespaces).isEmpty ? "" : count == 0 ? "No results" : "\(min(model.findAt, count - 1) + 1) of \(count)"
+        HStack(spacing: 8) { // grid: ok a key's gap
+            Field("Find in transcript", text: $model.findText, prompt: "Find in transcript", icon: .search, focusRequest: model.findRequests)
+                .onSubmit { model.findStep(1) }
+                .frame(minWidth: 120, maxWidth: 200) // grid: ok the field gives way in a small window
+            Typeset(words, .bodyDigits, Instrument.ink2)
+                .lineLimit(1)
+                .frame(minWidth: 72, alignment: .leading) // grid: ok room for "No results"
+                .fixedSize(horizontal: true, vertical: false)
+                .onChange(of: words) { if !words.isEmpty { AccessibilityNotification.Announcement(words).post() } }
+            Button { model.findStep(-1) } label: { KeyLabel("Previous Match", icon: .up, iconSize: 12) }
+                .buttonStyle(.key(.small, square: true))
+                .disabled(count == 0)
+                .help("Previous match (Shift-Command-G)")
+            Button { model.findStep(1) } label: { KeyLabel("Next Match", icon: .down, iconSize: 12) }
+                .buttonStyle(.key(.small, square: true))
+                .disabled(count == 0)
+                .help("Next match (Command-G)")
+            Button { model.finding = false } label: { KeyLabel("Done") }
+                .buttonStyle(.key(.small))
+                .help("Close the find bar (Escape)")
+        }
+        .padding(8) // grid: ok the slab's edge
+        .slab(.menu)
+        .onExitCommand { model.finding = false }
     }
 }
 
@@ -1495,10 +1590,14 @@ private struct TurnList: View {
             let same = { (index: Int) in long && !starredOnly && index > 0 && index < turns.count && turns[index - 1].speaker == turns[index].speaker }
             // Read here and passed in: a row that read it would redraw, with every other row on the page, at each new playing turn.
             let playing = model.currentTurn
+            // Find in Transcript's matches, by turn.
+            let matches = model.matches, now = model.currentMatch, flash = model.findFlash
+            let marks = Dictionary(grouping: matches, by: \.turn)
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(shown, id: \.offset) { index, turn in
                     TurnRow(index: index, turn: turn, color: Instrument.c[(speakers.firstIndex(of: turn.speaker) ?? 0) % Instrument.c.count],
-                            long: long, same: same(index), current: playing == index)
+                            long: long, same: same(index), current: playing == index,
+                            marks: marks[index]?.map(\.range) ?? [], now: now?.turn == index ? now?.range : nil, flash: flash && now?.turn == index)
                         // Under the turn, so that the page aims at the turn's own top.
                         .padding(.bottom, index == last ? 0 : same(index + 1) ? 6 : 14) // grid: ok the board's turns
                 }
@@ -1528,11 +1627,20 @@ struct TurnRow: View {
     var same = false
     /// The playing turn, lit.
     var current = false
+    /// Find in Transcript: where its words stand in the text, the current match, and whether that one flashes.
+    var marks: [Range<String.Index>] = []
+    var now: Range<String.Index>?
+    var flash = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             margin
-            text
+            VStack(alignment: .leading, spacing: 8) { // grid: ok a key's gap
+                text
+                // The index first: every other row then reads only `offer`, not every turn's text.
+                if !editing, model.offer?.index == index, let offer = model.currentOffer { EditOfferRow(offer: offer) }
+            }
         }
         // Each layer of the margin is as high as the turn, to know how far it may stay.
         .fixedSize(horizontal: false, vertical: long)
@@ -1563,6 +1671,7 @@ struct TurnRow: View {
                 } else {
                     Button { model.play(from: turn.start) } label: { Typeset(Format.clock(turn.start), .time, Instrument.blue) }
                         .buttonStyle(.printedLink)
+                        .accessibilityLabel("Play from \(Format.clock(turn.start))")
                         .help("Play from here")
                 }
             }
@@ -1590,7 +1699,9 @@ struct TurnRow: View {
         InPlaceField(name: "Empty turn",
                      text: Binding(get: { draft?.text ?? turn.text },
                                    set: { if $0 != (draft?.text ?? turn.text) { draft = (draft?.from ?? turn.text, $0) } }),
-                     style: .said, editing: $editing, lines: true, cancel: { draft = nil }, ended: commit)
+                     style: .said, editing: $editing, lines: true, cancel: { draft = nil }, ended: commit, marked: marked)
+            // The current match flashes as the page lands on it, then stays lit.
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.6), value: flash)
             // Editing: in its own sheet with the blue ring (`.edit` on `S-4-editing-a-turn`), five lines at least, its words 10 in.
             .frame(minHeight: editing ? 120 : nil, alignment: .top) // grid: ok the board's field
             // For the layout file only: a board measures a field's words as one line in its middle.
@@ -1606,7 +1717,7 @@ struct TurnRow: View {
             }
             .frame(maxWidth: 490, alignment: .leading) // grid: ok the board's text column, narrower in Small
             .help("Click to correct the text")
-            .accessibilityLabel("\(model.displayName(turn.speaker)), \(Format.clock(turn.start))\(turn.starred ? ", Starred" : "")\(current ? ", Playing" : "")")
+            .accessibilityLabel("\(model.displayName(turn.speaker)), \(Format.clock(turn.start))\(turn.starred ? ", Starred" : "")\(current ? ", Playing" : "")\(now.map(marks.contains) == true ? ", Current match" : "")")
             // The star is hidden until hover, so VoiceOver gets the action here too.
             .accessibilityAction(named: Turn.starAction(starred: turn.starred)) {
                 model.toggleStar(at: index, undoManager: undoManager)
@@ -1622,10 +1733,90 @@ struct TurnRow: View {
             }
     }
 
+    /// The text with its matches lit; nil without matches.
+    private var marked: AttributedString? {
+        guard !marks.isEmpty, draft == nil else { return nil }
+        var text = AttributedString(turn.text)
+        for mark in marks {
+            guard let range = Range(mark, in: text) else { continue }
+            text[range].backgroundColor = mark == now ? flash ? Instrument.foundFlash : Instrument.foundNow : Instrument.found
+            // The current one in dark ink in both modes: light on amber was lost on the playing turn's light in dark mode.
+            // Underlined too, so the current one is not told by color alone.
+            if mark == now { (text[range].foregroundColor, text[range].underlineStyle) = (Instrument.foundInk, .single) }
+        }
+        return text
+    }
+
     private func commit() {
         guard let draft else { return }
         self.draft = nil
         model.edit(at: index, from: draft.from, to: draft.text, undoManager: undoManager)
+    }
+}
+
+/// What the local model found to fix after the run (#168), under the summary: nothing when it found nothing or was not asked.
+struct FixesNote: View {
+    @Environment(AppModel.self) private var model
+    /// The note and the sheet say the same while the model reads.
+    static let looking = "Looking for suggested fixes…"
+
+    var body: some View {
+        switch model.currentFixes {
+        case .finding:
+            HStack(spacing: 8) { // grid: ok the summary's spin
+                Lamp(on: false)
+                Typeset(Self.looking, .note, Instrument.ink2)
+            }
+            .accessibilityElement(children: .combine)
+            .padding(.top, 12) // grid: ok the summary's foot
+        case .found(let fixes) where !fixes.isEmpty:
+            HStack(spacing: 8) { // grid: ok a key's gap
+                Typeset(fixes.count == 1 ? "1 suggested fix" : "\(fixes.count) suggested fixes", .note, Instrument.ink2)
+                Button { model.reviewingFixes = true } label: { KeyLabel("Review") }
+                    .buttonStyle(.key(.small))
+                    .accessibilityLabel("Review Suggested Fixes")
+                    .help("Accept or reject each fix (Shift-Command-F)")
+            }
+            .padding(.top, 12) // grid: ok the summary's foot
+        case .skipped(let failure):
+            VStack(alignment: .leading, spacing: 0) {
+                Typeset("No suggested fixes: \(failure.failureReason ?? failure.errorDescription ?? "")", .note, Instrument.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let fix = failure.recoverySuggestion { CodeWords(text: fix, style: .note).padding(.top, 3) } // grid: ok the summary's fix
+            }
+            .textSelection(.enabled)
+            .padding(.top, 12) // grid: ok the summary's foot
+        default:
+            EmptyView()
+        }
+    }
+}
+
+/// Under a turn just edited (#166): the same fix in the other places, and the new words for the vocabulary. Nothing changes without a press.
+struct EditOfferRow: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
+    private var vocabulary: String { ProjectStore.shared.vocabulary }
+    let offer: AppModel.EditOffer
+
+    var body: some View {
+        let more = offer.lesson.more, add = model.canAddToVocabulary(vocabulary)
+        if more > 0 || add {
+            HStack(spacing: 8) { // grid: ok a key's gap
+                Typeset("\(offer.lesson.heard) → \(offer.lesson.written)", .note, Instrument.ink2).lineLimit(1)
+                if more > 0 {
+                    Button { model.fixMore(undoManager: undoManager) } label: { KeyLabel("Fix \(more) More") }
+                        .buttonStyle(.key(.small))
+                        .help("Write “\(offer.lesson.written)” in the \(more) other \(more == 1 ? "place" : "places") that say “\(offer.lesson.heard)”")
+                }
+                if add {
+                    Button { model.addToVocabulary(undoManager: undoManager) } label: { KeyLabel("Add to Vocabulary") }
+                        .buttonStyle(.key(.small))
+                        .help("Add “\(offer.lesson.written)” to the vocabulary, so the next transcript spells it so")
+                }
+            }
+            .padding(.leading, 5) // grid: ok the text's inset
+        }
     }
 }
 
@@ -1652,19 +1843,55 @@ private extension View {
     }
 }
 
+/// The open file's title, edited in place: on a transcript's page and, before there is one, on the file's display.
+struct PageTitle: View {
+    @Environment(AppModel.self) private var model
+    let style: TypeStyle
+    var ink = Instrument.ink
+    var oneLine = false
+    @State private var editing = false
+    /// The title when its edit began: a title of no words is not kept.
+    @State private var before = ""
+
+    var body: some View {
+        InPlaceField(name: "Title", text: Bindable(model).title, style: style, ink: ink, oneLine: oneLine, editing: $editing, heading: true, ended: save)
+            .onChange(of: editing) { if editing { before = model.title } }
+            // A file dragged over the window takes the display, and the field with it.
+            .onDisappear { if editing { save() } }
+            .accessibilityLabel("Title")
+    }
+
+    /// As a library row's rename: one line, and an empty title keeps the old one.
+    private func save() {
+        if let title = Transcript.renamed(model.title, from: before) {
+            model.title = title
+            model.saveTitle()
+        } else {
+            model.title = before
+        }
+    }
+}
+
 /// A text edited where it is read (the title, a turn): the board's text at rest, and over it, its words clear, AppKit's text view, which
 /// takes the click, so the caret lands where you click. Its words show while it has focus. A `TextField` ignores the line height.
 struct InPlaceField: View {
     let name: String
     @Binding var text: String
     let style: TypeStyle
+    var ink = Instrument.ink
+    /// Never wraps: at rest its end is cut, while editing the words move so the caret shows.
+    var oneLine = false
     @Binding var editing: Bool
+    /// At rest VoiceOver finds it as a heading (the title).
+    var heading = false
     /// Option-Return starts a new line.
     var lines = false
     /// Escape: the text as it was. Nil: Escape only ends editing.
     var cancel: (() -> Void)?
     /// Focus has left: Return, Escape, Tab, a click elsewhere, Quit. At once, before what took the focus acts.
     var ended: () -> Void = {}
+    /// At rest: the text with parts lit (Find in Transcript).
+    var marked: AttributedString?
 
     /// The window with a title or turn being edited, also while the app is in the background (a drop from Finder).
     private static var editingWindow: NSWindow? { NSApp?.windows.first { $0.firstResponder is WordsView.Words.View } }
@@ -1686,13 +1913,17 @@ struct InPlaceField: View {
     var body: some View {
         Over {
             // A space keeps an empty text one line high.
-            Typeset(editing ? "" : text.isEmpty ? " " : text, style, Instrument.ink)
+            let shown = editing ? "" : text.isEmpty ? " " : text
+            Group { if let marked, !editing { Text(marked) } else { Text(shown) } }
+                .typeset(shown, style, ink)
+                .lineLimit(oneLine ? 1 : nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // At rest VoiceOver reads these words; the text view is one element only while editing.
                 .accessibilityValue(text)
                 .accessibilityAction { focusing = true }
                 .accessibilityHidden(editing)
-            WordsView(name: name, text: $text, style: style, editing: $editing, focusing: $focusing, lines: lines, cancel: cancel, ended: ended)
+                .accessibilityAddTraits(heading ? .isHeader : [])
+            WordsView(name: name, text: $text, style: style, ink: ink, oneLine: oneLine, editing: $editing, focusing: $focusing, lines: lines, cancel: cancel, ended: ended)
         }
     }
 
@@ -1713,6 +1944,8 @@ private struct WordsView: NSViewRepresentable {
     let name: String
     @Binding var text: String
     let style: TypeStyle
+    let ink: Color
+    let oneLine: Bool
     @Binding var editing: Bool
     @Binding var focusing: Bool
     let lines: Bool
@@ -1730,6 +1963,11 @@ private struct WordsView: NSViewRepresentable {
         view.textContainerInset = .zero
         view.textContainer?.lineFragmentPadding = 0
         view.delegate = context.coordinator
+        if oneLine {
+            view.clipsToBounds = true
+            view.textContainer?.widthTracksTextView = false
+            view.textContainer?.size = CGSize(width: CGFloat.greatestFiniteMagnitude, height: style.line)
+        }
         return view
     }
 
@@ -1751,6 +1989,7 @@ private struct WordsView: NSViewRepresentable {
         guard let width = proposal.width, width.isFinite, let manager = view.layoutManager, let container = view.textContainer else { return nil }
         // At rest it holds no text, and covers the words it lies over.
         guard editing else { return CGSize(width: width, height: proposal.height.flatMap { $0.isFinite ? $0 : nil } ?? 0) }
+        if oneLine { return CGSize(width: width, height: style.line) }
         container.size = CGSize(width: width, height: .greatestFiniteMagnitude)
         manager.ensureLayout(for: container)
         return CGSize(width: width, height: max(style.line, manager.usedRect(for: container).height.rounded(.up)))
@@ -1794,6 +2033,34 @@ private struct WordsView: NSViewRepresentable {
         final class View: NSTextView {
             var words: WordsView?
             var shown: Shown?
+            /// One line: how far its words are moved left, so that the caret shows.
+            private var slide: CGFloat = 0
+
+            override var textContainerOrigin: NSPoint { NSPoint(x: super.textContainerOrigin.x - slide, y: super.textContainerOrigin.y) }
+
+            override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+                super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+                showCaret()
+            }
+
+            override func didChangeText() {
+                super.didChangeText()
+                showCaret()
+            }
+
+            private func showCaret() {
+                guard words?.oneLine == true, let manager = layoutManager, let container = textContainer else { return }
+                func width(_ length: Int) -> CGFloat {
+                    length == 0 ? 0 : manager.boundingRect(forGlyphRange: manager.glyphRange(forCharacterRange: NSRange(location: 0, length: length),
+                                                                                              actualCharacterRange: nil), in: container).maxX
+                }
+                let caret = width(selectedRange().upperBound), room = bounds.width - 2
+                let next = max(0, min(max(min(slide, caret), caret - room), width((string as NSString).length) - room))
+                guard next != slide else { return }
+                slide = next
+                invalidateTextContainerOrigin()
+                needsDisplay = true
+            }
 
             /// Its text only while editing: at rest the words are the Typeset's, and 600 turns laid out twice dropped frames (S30's speed run).
             /// Setting the attributes lays the text out again, so only when they change.
@@ -1808,10 +2075,10 @@ private struct WordsView: NSViewRepresentable {
                 let baseline = (style.line - 1.1777 * style.size) / 2 + 0.9668 * style.size
                 let look: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: paragraph, .tracking: style.tracking,
                                                             .baselineOffset: (style.line + font.descender).rounded() - baseline,
-                                                            .foregroundColor: editing ? NSColor(Instrument.ink) : .clear]
+                                                            .foregroundColor: editing ? NSColor(words?.ink ?? Instrument.ink) : .clear]
                 typingAttributes = look
                 // The boards draw a field being edited without its caret, which blinks: a snapshot shows none.
-                insertionPointColor = Snapshot.voice == nil ? NSColor(Instrument.ink) : .clear
+                insertionPointColor = Snapshot.voice == nil ? NSColor(words?.ink ?? Instrument.ink) : .clear
                 if string != next.text { string = next.text }
                 // Not while an input method composes a letter.
                 if !hasMarkedText() { textStorage?.setAttributes(look, range: NSRange(location: 0, length: textStorage?.length ?? 0)) }
@@ -1925,3 +2192,14 @@ struct SummaryText: View {
     }
 }
 
+
+/// What the owner says about one recording (#167): who takes part and what it is about. Names in it reach Whisper and the spelling pass.
+struct ContextField: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        Field("Context", text: $model.context, prompt: "Who takes part, what it is about")
+            .help("Names here are spelled as you write them")
+    }
+}

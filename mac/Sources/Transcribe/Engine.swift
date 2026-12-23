@@ -38,6 +38,8 @@ struct Failure: LocalizedError {
         case .noName: Failure("A project needs a name", fix: "Type a name for it.")
         case .nameTaken(let name): Failure("“\(name)” is already a project", fix: "Choose another name.")
         case .folderTaken(let name): Failure("That folder is “\(name)”’s", fix: "Choose a folder that is not in another project, or has none inside it.")
+        case .offLimits:
+            Failure("That folder belongs to your installed \(AppInfo.name)", fix: "This is a test copy, and it must not change your own recordings. Choose another folder.")
         case .lastProject: Failure("The last project stays", fix: "Add another project first.")
         case nil: Failure.of(error, problem: "Could not change the project")
         }
@@ -55,6 +57,12 @@ struct Failure: LocalizedError {
     nonisolated static let ollamaMissing = Failure("Ollama is not installed", fix: "Summaries need it. Download it from ollama.com, open it, then try again.")
     nonisolated static func ollamaStopped(app: Bool) -> Failure {
         Failure("Ollama is not running", fix: app ? "Open Ollama, then try again." : "Start it with `brew services start ollama`.")
+    }
+    /// The summary model's pull ended without Ollama saying why.
+    nonisolated static let pullStopped = Failure(OllamaPull.stopped.problem, fix: OllamaPull.stopped.fix)
+    /// A summary asked for while the model that will write it still comes in (onboarding's step 5, which it outlives).
+    nonisolated static func summaryModelDownloading(_ model: String) -> Failure {
+        Failure("The model \(model) is still downloading", fix: "Try again when it is on this Mac.")
     }
     nonisolated static func summaryModelMissing(_ model: String) -> Failure {
         Failure("The model \(model) is not installed", fix: "Get it with `ollama pull \(model)`.")
@@ -74,15 +82,19 @@ enum AppInfo {
 /// Everything runs on this Mac. Only the first diarization downloads its CoreML models.
 enum Engine {
     nonisolated static var support: URL { DataMove.atLaunch.folder }
-    nonisolated static var modelsDir: URL { support.appending(path: "Models") }
+    /// Where downloads go. A model already on this Mac may be elsewhere: `models`.
+    nonisolated static var modelsDir: URL { ModelFolders.models(in: support) }
 
-    /// Whisper models are the .bin files in the models folder, by name without the extension.
-    static func installedModels() -> [String] {
-        let files = (try? FileManager.default.contentsOfDirectory(atPath: modelsDir.path)) ?? []
-        return files.filter { $0.hasSuffix(".bin") }.map { String($0.dropLast(4)) }.sorted()
-    }
+    /// `TRANSCRIBE_NO_SHARED_MODELS=1`: a test copy does not see the owner's models, so it runs as on a new user's Mac, which has none.
+    /// The owner's app has nothing to share with, so it does nothing there.
+    nonisolated static let models = ModelFolders(
+        own: support,
+        shared: ProcessInfo.processInfo.environment["TRANSCRIBE_NO_SHARED_MODELS"] == "1" ? nil : DataMove.atLaunch.installedApp.map(ModelFolders.sharedFolder))
 
-    /// This Mac's memory, chip and the models folder's free disk, read here; nothing is sent (S43-D3).
+    static func installedModels() -> [String] { models.installed }
+
+    /// This Mac's memory, chip, the models folder's free disk and what is there of each speech model's download, read here; nothing is
+    /// sent (S43-D3).
     nonisolated static func thisMac() -> ThisMac {
         var arm: Int32 = 0
         var size = MemoryLayout<Int32>.size
@@ -92,12 +104,15 @@ enum Engine {
         while !FileManager.default.fileExists(atPath: folder.path), folder.pathComponents.count > 1 { folder = folder.deletingLastPathComponent() }
         let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
         // Free disk that cannot be read is no reason to refuse a model.
-        return ThisMac(memory: ProcessInfo.processInfo.physicalMemory, appleSilicon: arm == 1, freeDisk: free.flatMap(\.self) ?? .max)
+        return ThisMac(memory: ProcessInfo.processInfo.physicalMemory, appleSilicon: arm == 1, freeDisk: free.flatMap(\.self) ?? .max,
+                       fetched: Dictionary(uniqueKeysWithValues: WhisperModel.catalog.map {
+                           ($0.name, ModelDownload.fetched(for: ModelFolders.model($0.name, in: support)))
+                       }))
     }
 
     @concurrent
     nonisolated static func transcribe(
-        file: URL, language: String, model: String, speakers: Int?, vocabulary: [String],
+        file: URL, language: String, model: String, speakers: Int?, vocabulary: [String], context: String,
         progress: @escaping @Sendable (RunPhase) -> Void
     ) async throws -> (turns: [Turn], language: String) {
         // Before any work: a model too large for this Mac would fail late, or stall it.
@@ -126,10 +141,14 @@ enum Engine {
         let heard = language == "auto" ? await detectLanguage(wav: wav) : nil
         let model = heard.map { TranscriptionSettings.model(model, heard: $0) } ?? TranscriptionSettings.model(model, language: language)
         let language = heard ?? language
-        async let words = whisper(wav: wav, language: language, model: model, prompt: Vocabulary.prompt(vocabulary), progress: progress)
+        async let words = whisper(wav: wav, language: language, model: model, prompt: Vocabulary.prompt(vocabulary, context: context), progress: progress)
         var turns = Transcript.turns(words: try await words, spans: try await spans)
-        // Every term, also those cut from the prompt.
-        for index in turns.indices { turns[index].text = Vocabulary.respell(turns[index].text, terms: vocabulary) }
+        // Every term and every name in the context, also those cut from the prompt. Without a dictionary only names of several
+        // words: a name that is also a word would be capitalized everywhere.
+        let spellings = await MainActor.run {
+            Vocabulary.spellings(vocabulary, context: context, isWord: SpellingDictionary.words(language) ?? { _ in true })
+        }
+        for index in turns.indices { turns[index].text = Vocabulary.respell(turns[index].text, terms: spellings) }
         // What Auto-Detect heard, for the transcript's header (#115); "auto" when it heard nothing.
         return (turns, language)
     }
@@ -186,7 +205,7 @@ enum Engine {
         wav: URL, language: String, model: String, prompt: String, progress: @escaping @Sendable (RunPhase) -> Void
     ) async throws -> [Word] {
         guard let cli = whisperCLI else { throw Failure.whisperMissing }
-        let modelFile = modelsDir.appending(path: "\(model).bin")
+        let modelFile = models.model(model)
         guard FileManager.default.fileExists(atPath: modelFile.path) else {
             throw Failure.modelMissing(model)
         }
@@ -238,7 +257,7 @@ enum Engine {
             .first(where: FileManager.default.isExecutableFile(atPath:))
     }
 
-    nonisolated static var vadFile: URL { support.appending(path: VoiceModel.silero.file) }
+    nonisolated static var vadFile: URL { models.voice }
 
     /// Silero VAD skips silence, where Whisper tends to invent text ("Tack för att ni tittade") and guesses the language wrong.
     nonisolated static var vadArguments: [String] {
@@ -248,7 +267,7 @@ enum Engine {
     /// The spoken language's code ("en"), from the general model on the first 30 s of speech; nil when it is missing or fails.
     @concurrent
     nonisolated static func detectLanguage(wav: URL) async -> String? {
-        let model = modelsDir.appending(path: "\(TranscriptionSettings.usualModel(language: "auto")).bin")
+        let model = models.model(TranscriptionSettings.usualModel(language: "auto"))
         guard let cli = whisperCLI, FileManager.default.fileExists(atPath: model.path) else { return nil }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: cli)
@@ -308,7 +327,8 @@ enum Engine {
     /// Finds the people, companies and places named in a transcript with the local model and gives each one label.
     /// 1,500 words a chunk: as many names as 800 in less time; 3,000 loses genitives (S7 probe).
     @concurrent
-    nonisolated static func detectPeople(in text: String, known: [Person], model: String) async throws -> [Person] {
+    nonisolated static func detectPeople(in text: String, known: [Person], model: String,
+                                         progress: @escaping @MainActor (Anonymizer.Progress) -> Void = { _ in }) async throws -> [Person] {
         var people = known
         func ask(_ prompt: String) async throws {
             let answer = try await chat(prompt: prompt, model: model, options: Anonymizer.modelOptions)
@@ -318,44 +338,101 @@ enum Engine {
             }
             for kind in Kind.allCases { people = Anonymizer.merge(people, groups[kind] ?? [], kind: kind) }
         }
-        for chunk in Anonymizer.chunks(text, words: 1_500) { try await ask(Anonymizer.prompt(text: chunk, known: people)) }
+        let chunks = Anonymizer.chunks(text, words: 1_500)
+        for (done, chunk) in chunks.enumerated() {
+            await progress(.init(done: done, parts: chunks.count))
+            try await ask(Anonymizer.prompt(text: chunk, known: people))
+        }
+        await progress(.init(done: chunks.count, parts: chunks.count))
         // A second look at the words still left: a name said once is easy to miss in a long chunk (S54).
         people = Anonymizer.labeled(people, in: text)
         if let check = Anonymizer.checkPrompt(in: text, people: people) { try await ask(check) }
         return Anonymizer.withLookalikes(Anonymizer.labeled(people, in: text), in: text)
     }
 
-    /// Ollama's own app, which starts its server when opened; else Homebrew's command, which runs as a service.
+    /// Suggested fixes (#168): the local model proposes (heard → term) pairs for each part of the transcript, and the guard keeps
+    /// only near misses of the allowed terms that are not real words. Temperature 0: the probe's measure. An answer that cannot be
+    /// read proposes nothing for its part; a model that does not answer throws.
+    static func suggestFixes(_ texts: [String], terms: [String], context: String, language: String, model: String) async throws -> [SuggestedFix] {
+        guard let isWord = SpellingDictionary.words(language) else { throw SpellingDictionary.missing(language) }
+        let allowed = SuggestedFixes.allowedTerms(terms, context: context, isWord: isWord)
+        guard !allowed.isEmpty else { return [] }
+        var kept: [SuggestedFix] = []
+        for chunk in SuggestedFixes.chunks(texts) {
+            try Task.checkCancellation()
+            let prompt = SuggestedFixes.prompt(chunk: texts[chunk].joined(separator: "\n"), terms: allowed, context: context,
+                                               language: Language.english(language) ?? "the language spoken")
+            let answer = try await chat(prompt: prompt, model: model, options: ["temperature": 0])
+            kept = SuggestedFixes.kept(SuggestedFixes.proposals(answer: answer), allowed: allowed, turns: texts[chunk], isWord: isWord, after: kept)
+        }
+        return kept
+    }
+
+    /// `TRANSCRIBE_NO_OLLAMA=1`: this run sees a Mac without Ollama (no app, no command, nothing on its port), so a test copy can
+    /// walk onboarding and a first transcript as such a user does, without uninstalling anything.
+    nonisolated static let ollamaHidden = ProcessInfo.processInfo.environment["TRANSCRIBE_NO_OLLAMA"] == "1"
+    /// Ollama's server. Port 9 (discard) has nothing listening on a Mac, so a request there fails as it does without Ollama.
+    nonisolated static var ollama: URL { URL(string: ollamaHidden ? "http://127.0.0.1:9" : "http://127.0.0.1:11434")! }
+
+    /// Ollama's own app, which starts its server when opened; else Homebrew's command, `ollamaTool` (`OllamaStart`).
     nonisolated static var ollamaApp: URL? {
-        [URL.applicationDirectory, FileManager.default.homeDirectoryForCurrentUser.appending(path: "Applications")]
+        guard !ollamaHidden else { return nil }
+        return [URL.applicationDirectory, FileManager.default.homeDirectoryForCurrentUser.appending(path: "Applications")]
             .map { $0.appending(path: "Ollama.app") }.first { FileManager.default.fileExists(atPath: $0.path) }
     }
-    nonisolated static var ollamaCLI: Bool {
-        ["/opt/homebrew/bin/ollama", "/usr/local/bin/ollama"].contains(where: FileManager.default.isExecutableFile(atPath:))
+    nonisolated static var ollamaTool: URL? {
+        ollamaHidden ? nil : ["/opt/homebrew/bin/ollama", "/usr/local/bin/ollama"].first(where: FileManager.default.isExecutableFile(atPath:))
+            .map { URL(fileURLWithPath: $0) }
     }
 
     /// Ollama's list of its models (`/api/tags`), or nil when its server does not answer.
     @concurrent
     nonisolated static func ollamaTags() async -> Data? {
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:11434/api/tags")!)
+        var request = URLRequest(url: ollama.appending(path: "api/tags"))
         request.timeoutInterval = 3
         return try? await URLSession.shared.data(for: request).0
     }
 
-    /// Downloads a model into the local Ollama, as `ollama pull` does; returns when it is in.
+    /// Downloads a model into the local Ollama, as `ollama pull` does; returns when it is in. `heard`: each part's progress as
+    /// Ollama says it (`OllamaPull` reads its lines). Cancelling the task closes the request, and Ollama stops the pull (it keeps the parts it has,
+    /// and a later pull goes on from there).
     @concurrent
-    nonisolated static func pull(_ model: String) async throws {
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:11434/api/pull")!)
+    nonisolated static func pull(_ model: String, heard: @escaping @Sendable (OllamaPull.Line) -> Void) async throws {
+        var request = URLRequest(url: ollama.appending(path: "api/pull"))
         request.httpMethod = "POST"
-        request.timeoutInterval = 24 * 3600
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["model": model, "stream": false])
-        _ = try await URLSession.shared.data(for: request)
+        // The longest quiet between two lines: Ollama checks a part's digest before it says so, which takes a while for 8 GB.
+        request.timeoutInterval = 300
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["model": model])
+        let failure = { (said: String) in let words = OllamaPull.failure(said, model: model); return Failure(words.problem, fix: words.fix) }
+        do {
+            let (bytes, response) = try await URLSession.shared.bytes(for: request)
+            if (response as? HTTPURLResponse)?.statusCode != 200 {
+                // Ollama says why in a line of JSON of its own.
+                var body = Data()
+                for try await byte in bytes.prefix(65_536) { body.append(byte) }
+                if case .error(let said) = OllamaPull.line(body) { throw failure(said) }
+                throw Failure.pullStopped
+            }
+            for try await text in bytes.lines {
+                let line = OllamaPull.line(Data(text.utf8))
+                switch line {
+                case .success: return
+                case .error(let said): throw failure(said)
+                case .part: heard(line)
+                case .other: continue
+                }
+            }
+        } catch let error as URLError where error.code != .cancelled {
+            throw error.code == .cannotConnectToHost ? Failure.ollamaStopped(app: ollamaApp != nil) : Failure.pullStopped
+        }
+        // The answer ended without "success": Ollama stopped, or the connection did.
+        throw Failure.pullStopped
     }
 
     /// Asks the local Ollama server for a summary, or for the names in a transcript.
     @concurrent
     nonisolated static func chat(prompt: String, model: String, options: [String: Int] = [:]) async throws -> String {
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:11434/api/chat")!)
+        var request = URLRequest(url: ollama.appending(path: "api/chat"))
         request.httpMethod = "POST"
         request.timeoutInterval = 900
         // Ollama's default context is small and it drops the start of long prompts. About 3 bytes per token.
@@ -370,7 +447,7 @@ enum Engine {
             (data, _) = try await URLSession.shared.data(for: request)
         } catch let error as URLError where error.code == .cannotConnectToHost {
             throw ollamaApp != nil ? Failure.ollamaStopped(app: true)
-                : ollamaCLI ? Failure.ollamaStopped(app: false) : Failure.ollamaMissing
+                : ollamaTool != nil ? Failure.ollamaStopped(app: false) : Failure.ollamaMissing
         }
         struct Reply: Decodable {
             struct Message: Decodable { let content: String }

@@ -102,7 +102,9 @@ nonisolated private struct DropRing: Shape {
     }
 }
 
-/// Status and its lamp, the settings, the time, and under it "Everything stays on this Mac." or where the sound comes from.
+/// The time, and under it "Everything stays on this Mac." or the speech model's download (S58 D12). Recording: only the time, and
+/// under it the lamp and "Recording", as the launch film shows it (owner, 2026-12-18 and 2026-12-19: the status, the settings and the
+/// sources are not needed in here, Settings says them).
 private struct RecorderDisplay: View {
     @Environment(AppModel.self) private var model
     let started: Date?
@@ -112,25 +114,10 @@ private struct RecorderDisplay: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            HStack(spacing: 16) {
-                HStack(spacing: 8) {
-                    lamp(started == nil ? Instrument.gt : Instrument.gc)
-                    // Waiting, the board's status says nothing: the title does.
-                    let store = ProjectStore.shared
-                    if started == nil, !waiting, store.unavailable {
-                        Typeset("Can’t save to \(store.current.name)", .bodyDigits, Instrument.gd)
-                    } else if started == nil, !waiting {
-                        Typeset((model.onboarding == nil ? model.downloadWord : nil) ?? "Ready", .bodyDigits, Instrument.gd)
-                    } else if started != nil {
-                        Typeset("Recording", .label, Instrument.gc)
-                        // Where it goes, once there is more than one place (S56).
-                        if store.projects.list.count > 1 { Typeset("· \(store.current.name)", .bodyDigits, Instrument.gd) }
-                    }
-                }
-                Spacer(minLength: 0)
-                SettingsLine()
-            }
-            .frame(height: 18)
+            // What keeps Record from starting (S58, boards `S-1-microphone-off` and the rest): the display's title in the place of 0:00.
+            let blocked = started == nil && !waiting && !ProjectStore.shared.unavailable ? model.recordGate.reason.flatMap { reason in
+                reason.status.map { ($0, reason.line(app: AppInfo.name) ?? "") }
+            } : nil
             if let started {
                 // Read each second; the first can read as silence while the microphone starts.
                 TimelineView(.periodic(from: started, by: 1)) { context in
@@ -142,82 +129,53 @@ private struct RecorderDisplay: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 if let started {
-                    // Ticks with the recording's own second, and reads the levels anew for VoiceOver.
+                    // Ticks with the recording's own second.
                     TimelineView(.periodic(from: started, by: 1)) { context in
-                        VStack(alignment: .leading, spacing: 6) {
-                            number(Format.clock(Snapshot.recorded ?? context.date.timeIntervalSince(started)), Instrument.gi)
-                            sources
-                        }
+                        number(Format.clock(Snapshot.recorded ?? context.date.timeIntervalSince(started)), Instrument.gi)
+                            // The film's digits bloom a little, as the word under them does.
+                            .shadow(color: Instrument.displayBloom, radius: Instrument.numberBloom)
                     }
                     .accessibilityAddTraits(.updatesFrequently)
-                } else if waiting {
-                    Typeset("Waiting for permission", .displayTitle, Instrument.gi)
+                    // The film's "● Recording", well under the time: a lit LED and the word in the display's white, glowing a little.
+                    HStack(spacing: 12) {
+                        RecordingLamp()
+                        Typeset("Recording", .recording, Instrument.gi)
+                            .shadow(color: Instrument.displayBloom, radius: Instrument.wordBloom)
+                    }
+                    .padding(.top, 28)
+                } else if waiting || blocked != nil {
+                    // As `S-2-waiting-for-permission`: the title, and under it the one thing to do.
+                    Typeset(blocked?.0 ?? "Waiting for permission", .displayTitle, Instrument.gi)
                         .accessibilityAddTraits(.isHeader)
-                    Typeset("Choose Allow in the macOS prompt.", .bodyDigits, Instrument.gd)
+                    Typeset(blocked?.1 ?? "Choose Allow in the macOS prompt.", .bodyDigits, Instrument.gd)
+                        .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, -2) // grid: ok the board's 4 under the title
                 } else {
                     let store = ProjectStore.shared
+                    // The speech model on its way (S58 D12, `S-11-start-downloading`).
+                    let download = model.download.map { StartDisplay.Download(title: Format.model($0.model), done: $0.done, failed: $0.failure != nil) }
                     number("0:00", Instrument.idle)
-                    Typeset(store.unavailable ? Failure.projectGone(store.current.name).recoverySuggestion ?? "" : "Everything stays on this Mac.",
+                    Typeset(store.unavailable ? Failure.projectGone(store.current.name).recoverySuggestion ?? "" : StartDisplay.line(download: download, onboarding: model.onboarding != nil),
                             .bodyDigits, Instrument.gd)
                 }
             }
-            .padding(.top, (waiting ? numberTop + 40 : numberTop) - 24) // grid: ok the board's title, 190 from the display's top
+            .padding(.top, (waiting || blocked != nil ? numberTop + 40 : numberTop) - 24) // grid: ok the board's title, 190 from the display's top
         }
         .padding(.vertical, 24)
         .padding(.horizontal, 28)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(alignment: .bottom) {
-            if let started { waves(since: started) }
+        .background {
+            if let started { LivePlate(start: started, call: model.recordingComputerAudio) }
         }
         .opening(.display)
         // The board's display is `overflow: hidden`: that cuts off its own lip under the bottom edge too.
         .clipped()
     }
 
-    /// The board's `.wv`: 260 high along the bottom, its lower corners the display's.
-    private func waves(since started: Date) -> some View {
-        LiveWaves(start: started, call: model.recordingComputerAudio)
-            .frame(height: 260) // grid: ok the board's wave
-            .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 19.6, bottomTrailingRadius: 19.6, style: .continuous)) // grid: ok R 30
-    }
-
-    private func lamp(_ color: Color) -> some View {
-        Circle().fill(color).frame(width: 8, height: 8).accessibilityHidden(true)
-    }
-
     private func number(_ time: String, _ color: Color) -> some View {
         Typeset(time, .number(display: width), color)
             .lineLimit(1)
             .padding(.leading, numberTop == 150 ? -9 : -6)
-    }
-
-    /// The microphone, and the call when it is recorded too, each with its wave's color.
-    private var sources: some View {
-        let microphone = Microphone.shared.deviceName
-        // The board's call is in an inline `sc-if`: with it the row is a line of 21, the microphone centered in it and the call 3 lower.
-        let call = model.recordingComputerAudio
-        return HStack(alignment: .top, spacing: 16) {
-            HStack(spacing: 8) {
-                lamp(Instrument.gc)
-                Typeset(microphone.isEmpty ? "Microphone" : microphone, .bodyDigits, Instrument.gd)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(microphone)
-            }
-            .frame(height: call ? 21 : nil) // grid: ok the board's line
-            .accessibilityElement(children: .combine)
-            .accessibilityValue(Microphone.shared.level.map { "\(Int($0)) decibels" } ?? "")
-            if call {
-                HStack(spacing: 8) {
-                    lamp(Instrument.gb)
-                    Typeset("Call audio", .bodyDigits, Instrument.gd).fixedSize()
-                }
-                .padding(.top, 3) // grid: ok the board's line
-                .accessibilityElement(children: .combine)
-                .accessibilityValue(Microphone.shared.computerLevel.map { "\(Int($0)) decibels" } ?? "")
-            }
-        }
     }
 }
 
@@ -265,11 +223,9 @@ private struct FileDisplay: View {
                 }
             }
             .frame(height: 18)
-            Typeset(model.title, .displayTitle, Instrument.gi)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .help(model.title)
-                .accessibilityAddTraits(.isHeader)
+            // Named before there is a transcript, also while it runs.
+            PageTitle(style: .displayTitle, ink: Instrument.gi, oneLine: true)
+                .help("\(model.title)\nClick to rename")
                 .padding(.top, (small ? 56 : 88) - 24) // grid: ok SPEC.md "Window sizes": the title
             VStack(alignment: .leading, spacing: 6) {
                 // Running, the percent once whisper tells it; until then the file's length, unlit.
@@ -342,16 +298,20 @@ private struct PrintedSettings: View {
     @Environment(AppModel.self) private var model
     @AppStorage("language") private var language = "sv"
     @AppStorage("whisperModel") private var whisperModel = "kb-whisper-large"
-    @AppStorage("vocabulary") private var vocabulary = ""
+    private var vocabulary: String { ProjectStore.shared.vocabulary }
     let small: Bool
 
     var body: some View {
         let terms = Vocabulary.terms(from: vocabulary).count
-        LazyVGrid(columns: settingsColumns(small: small), spacing: small ? 10 : 18) { // grid: ok the board's rows
-            cell("Language", Language.title(language))
-            cell("Model", Format.model(whisperModel))
-            cell("Speakers", model.speakerCount == 0 ? "Detect" : "\(model.speakerCount)")
-            cell("Vocabulary", Format.terms(terms))
+        VStack(alignment: .leading, spacing: small ? 10 : 18) { // grid: ok the board's rows
+            LazyVGrid(columns: settingsColumns(small: small), spacing: small ? 10 : 18) { // grid: ok the board's rows
+                cell("Language", Language.title(language))
+                cell("Model", Format.model(whisperModel))
+                cell("Speakers", model.speakerCount == 0 ? "Detect" : "\(model.speakerCount)")
+                cell("Vocabulary", Format.terms(terms))
+            }
+            // What this run uses, read-only until it ends (#167).
+            cell("Context", model.context.isEmpty ? "None" : Transcript.oneLine(model.context))
         }
         .overlay(alignment: .top) {
             Instrument.glassLine.frame(height: 1).offset(y: small ? -16 : -24) // grid: ok the board's line over the choices
@@ -378,7 +338,7 @@ private struct FileSettings: View {
     @Environment(\.openSettings) private var openSettings
     @AppStorage("language") private var language = "sv"
     @AppStorage("whisperModel") private var whisperModel = "kb-whisper-large"
-    @AppStorage("vocabulary") private var vocabulary = ""
+    private var vocabulary: String { ProjectStore.shared.vocabulary }
     let small: Bool
 
     var body: some View {
@@ -421,6 +381,7 @@ private struct FileSettings: View {
                     .frame(height: 40) // grid: ok the board's `.f4-v`
                 }
             }
+            cell("Context") { ContextField() }
             // Shown before Transcribe, which waits for the model (`S-3-model-missing`).
             // A waiting sample's display says it already while the download runs (S48 G4); a stopped one shows here with its fix.
             if let note, model.waitingSample != model.file || model.downloadWord == nil { ModelWarning(model: whisperModel, note: note) }
@@ -456,7 +417,7 @@ private struct ModelWarning: View {
         HStack(alignment: .top, spacing: 8) { // grid: ok the board's `.f4-w`
             switch note {
             case .downloading(let done):
-                Typeset("Downloading \(title)… \(Int(done * 100)) %", .bodyDigits, Instrument.ink2)
+                Typeset(StartDisplay.downloading(title, done), .bodyDigits, Instrument.ink2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button { app.cancelDownload() } label: { KeyLabel("Cancel") }
                     .buttonStyle(.key(.small))
@@ -468,6 +429,12 @@ private struct ModelWarning: View {
                     .accessibilityLabel("Try Again, download \(title)")
             case .doesNotFit(let reason):
                 warning(Failure.doesNotFit(title, reason).recoverySuggestion ?? "")
+            case .missing where WhisperModel.named(model) != nil:
+                // Downloads start in onboarding's model step (owner, 2026-12-15).
+                warning("\(Failure.modelMissing(model).failureReason ?? ""). Get it, or choose another model.")
+                Button { app.getModel() } label: { KeyLabel("Get Model…") }
+                    .buttonStyle(.key(.small))
+                    .accessibilityLabel("Get Model, \(title)")
             case .missing:
                 let failure = Failure.modelMissing(model)
                 warning("\(failure.failureReason ?? ""). \(failure.recoverySuggestion ?? "")")
@@ -533,7 +500,7 @@ struct FileStand: View {
             }
         }
         .allowsHitTesting(false)
-        .task(id: model.file) { await load() }
+        .task(id: model.opened) { await load() }
     }
 
     /// 60 ticks round the well, one every 6°, a long one every 30°, from the arm's 45° up right: the board's 624 units in 582.
@@ -593,8 +560,16 @@ private struct TurningDisc: View {
         let turn = Angle.degrees(360 * (running == nil ? model.currentTime / max(1, model.duration ?? 0) : done))
         FileDiscView(disc: disc, done: done, grown: grown, turn: turn, label: running == nil ? "Recording, \(Transcript.clock(model.currentTime)) of \(Transcript.clock(model.duration ?? 0))"
                          : "How far the transcription is, \(Int((done * 100).rounded())) %")
-            .animation(Move.follow.animation(reduceMotion: reduceMotion), value: turn)
+            // Running, the progress comes in steps: each one at the same speed, so a step from 10 to 20 % is one even turn, not a jerk.
+            .animation(running == nil ? Move.follow.animation(reduceMotion: reduceMotion)
+                       : Move(ms: abs(turn.degrees - shown) / Self.speed * 1000, curve: .linear).animation(reduceMotion: reduceMotion), value: turn)
+            .onChange(of: turn, initial: true) { shown = turn.degrees }
     }
+
+    /// Where it was turned before this change, in degrees.
+    @State private var shown = 0.0
+    /// Degrees a second while a run goes on: a whole turn in 9 s.
+    private static let speed = 40.0
 }
 
 /// The arm on its base: beside the disc at 225°, on it at 135° while the file plays or stands somewhere in it, its line lit then.
@@ -647,3 +622,4 @@ private struct ArmPicture: View, Equatable {
         }
     }
 }
+

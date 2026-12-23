@@ -16,8 +16,9 @@ final class ProjectStore {
     init() {
         let library = Engine.support.appending(path: "Recordings").path
         // Not saved until the owner changes something: the app's own folder is found again at each launch (DataMove).
-        projects = isolated ? Projects(Project(name: Projects.defaultName, folder: library))
-                            : Projects.load(.standard, library: library)
+        // The made-up project's vocabulary is the arguments' (snap.sh's sample), never the owner's.
+        projects = isolated ? Projects(Project(name: Projects.defaultName, folder: library, vocabulary: Self.arguedVocabulary))
+                            : Projects.load(.standard, library: library, offLimits: DataMove.atLaunch.offLimits)
         check()
         let center = NSWorkspace.shared.notificationCenter
         mounts = [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification].map {
@@ -28,6 +29,7 @@ final class ProjectStore {
     }
 
     var current: Project { projects.current }
+    func project(_ id: UUID?) -> Project? { projects.list.first { $0.id == id } }
     var folder: URL { URL(filePath: current.folder, directoryHint: .isDirectory) }
     /// A missing folder is created when the first file goes in: only one that was there and is gone stops recording.
     var unavailable: Bool { state != .present }
@@ -38,6 +40,22 @@ final class ProjectStore {
         return .init(enabled: defaults.bool(forKey: "notesEnabled"), folder: defaults.string(forKey: "notesFolder") ?? "",
                      anonymizedOnly: defaults.bool(forKey: "notesAnonymizedOnly"))
     }
+
+    /// `-vocabulary` from the arguments only (snap.sh's sample): never the owner's saved list, which `UserDefaults.standard` would find.
+    static var arguedVocabulary: String {
+        UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["vocabulary"] as? String ?? ""
+    }
+
+    /// The current project's vocabulary (#173): what Settings edits, the panels count and every run uses. Saved without `check()`:
+    /// Settings sets it at each keystroke, and a list cannot change the folder's state.
+    var vocabulary: String {
+        get { current.vocabulary }
+        set {
+            projects.setVocabulary(current.id, to: newValue)
+            if !isolated { projects.save(.standard) }
+        }
+    }
+    var vocabularyTerms: [String] { Vocabulary.terms(from: vocabulary) }
 
     func check() {
         // The app's own folder is made when the first recording goes in, as before projects.

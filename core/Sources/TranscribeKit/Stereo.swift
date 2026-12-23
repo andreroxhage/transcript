@@ -16,4 +16,20 @@ public enum Stereo {
         }
         return power > 0 ? max(-160, 10 * log10(power / Float(frames))) : -160
     }
+
+    /// How much of each side stays in its own ear on playback; the rest goes to the other ear.
+    /// Both sides are heard in both ears, the microphone a little to the left and the call a little to the right.
+    public static let playbackNear: Float = 0.65
+
+    /// Mixes two channels in place for playback: each ear gets `near` of its own side and `1 - near` of the other.
+    /// The weights add up to one, so it never clips. `stride` is 2 for L R L R, 1 for two separate buffers.
+    /// It runs on the audio thread, so it never allocates or locks.
+    public static func spread(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, stride: Int, frames: Int, near: Float) {
+        let far = 1 - near
+        for i in 0..<frames {
+            let (l, r) = (left[i * stride], right[i * stride])
+            left[i * stride] = near * l + far * r
+            right[i * stride] = far * l + near * r
+        }
+    }
 }

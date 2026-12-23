@@ -28,8 +28,9 @@ summary with a local model, and keeps every transcript as Markdown in a library.
 ## Development
 
 - Set up a new Mac: `mac/setup.sh` (Homebrew tools, about 13 GB of models, Ollama service, build, one test).
-- Build and install the Mac app: `mac/build.sh` (`--open` restarts the app). Fix every warning it prints.
-- `TRANSCRIBE_APP=~/Library/Developer/Transcript/run/Transcript.app` makes every `mac/` script build and test that copy (own bundle id), so the installed app you use is not replaced. AI runs always set it.
+- Build a test copy: `TRANSCRIBE_APP=~/Library/Developer/Transcript/run/Transcript.app mac/build.sh`. Fix every warning it prints.
+- Replace the installed app, only when its owner asks: `mac/build.sh --install` (add `--open` to restart the app). Without `TRANSCRIBE_APP` or `--install` the script stops and builds nothing.
+- `TRANSCRIBE_APP` makes every `mac/` script build and test that copy (own bundle id), so the installed app you use is not replaced. AI runs always set it and never pass `--install` on their own.
 - Headless runs:
   - `~/Applications/Transcript.app/Contents/MacOS/Transcript --transcribe <file> --language sv [--speakers 2] [--summarize] [--out x.md]`
   - Anonymize, both steps, with a temporary library and notes folder and no local model: `Transcript --anonymize-selftest`.
@@ -37,9 +38,9 @@ summary with a local model, and keeps every transcript as Markdown in a library.
 
 ## Testing
 
-- Full suite (what a pull request must pass): `mac/tools/check.sh`. Unit tests, build, grid lint, end to end on generated Swedish audio, the same as a stereo computer-audio file and with a speaker echo, no vocabulary in noise, snapshots, layout, and the boards when `docs/` is there. `--quick` runs only the first three.
+- Full suite (what a pull request must pass): `mac/tools/check.sh`. Unit tests, build, grid lint, end to end on generated Swedish audio, the same as a stereo computer-audio file and with a speaker echo, no vocabulary in noise, snapshots, layout, and the boards when `docs/` is there. `--quick` runs only the first three. `--no-shortcuts` skips the shortcuts step, which takes the screen: use it while someone works on the Mac.
 - Unit tests only: `swift test --package-path core --scratch-path ~/Library/Developer/Transcript/test-build`. Logic goes in `TranscribeKit` with a test first.
-- After every Mac UI change: `mac/tools/snap.sh`, then look at `/tmp/Transcribe-shots/<state>-light.png` and `-dark.png`. States: the boards' (`S-1-start`, `S-2-recording`, `S-3-file-ready`, `S-3-transcribing`, `S-4-transcript`, ...), anonymize, anonymize-check, anonymize-error, anonymized, library, library-search, plus Settings tabs. `APP_SNAPSHOT_SIZE=960x600` sets another window size. `mac/tools/snap.sh` runs the installed app: `mac/build.sh` first. A new screen or sheet gets a state in `Snapshot.swift`.
+- After every Mac UI change: `mac/tools/snap.sh`, then look at `/tmp/Transcribe-shots/<state>-light.png` and `-dark.png`. States: the boards' (`S-1-start`, `S-2-recording`, `S-3-file-ready`, `S-3-transcribing`, `S-4-transcript`, ...), anonymize, anonymize-check, anonymize-error, anonymized, library, library-search, plus Settings tabs. `APP_SNAPSHOT_SIZE=960x600` sets another window size. `mac/tools/snap.sh` runs the copy at `TRANSCRIBE_APP`, or the installed app without it: build that copy first. A new screen or sheet gets a state in `Snapshot.swift`.
 - A change is done when `mac/tools/check.sh` passes and you looked at the light and dark snapshots.
 
 ## Style

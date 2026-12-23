@@ -11,7 +11,7 @@ struct SettingsView: View {
 
     var body: some View {
         @Bindable var model = model
-        let tab = model.settingsTab, height = tab.height
+        let tab = model.settingsTab, height = tab.fitted
         VStack(spacing: 0) {
             Typeset(tab.title, .label, Instrument.ink)
                 .frame(maxWidth: .infinity, minHeight: FrameSize.strip)
@@ -19,7 +19,9 @@ struct SettingsView: View {
             Choice("Settings", selection: $model.settingsTab, options: SettingsTab.allCases.map { .init($0.title, $0, icon: $0.glyph) }, look: .tabs)
                 .padding(.top, 2) // grid: ok the board's tabs
                 .padding(.bottom, 20)
-            page(tab)
+            // Scrolls only on a screen shorter than the board's window, or past the AI tab's projects.
+            ScrollView { page(tab) }
+                .scrollBounceBehavior(.basedOnSize)
                 .frame(maxHeight: .infinity, alignment: .top)
         }
         .frame(width: 600, height: height)
@@ -44,13 +46,14 @@ struct SettingsView: View {
         case .general: GeneralSettings().padding(.horizontal, 32)
         case .projects: ProjectsSettings().padding(.horizontal, 32)
         case .vocabulary: VocabularySettings().padding(.horizontal, 32)
+        case .ai: AISettings().padding(.horizontal, 32)
         }
     }
 }
 
 /// The Settings tabs. Snapshot mode walks through every case.
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, projects, vocabulary
+    case general, projects, vocabulary, ai
 
     var id: String { rawValue }
 
@@ -59,6 +62,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .general: "General"
         case .projects: "Projects"
         case .vocabulary: "Vocabulary"
+        case .ai: "AI"
         }
     }
 
@@ -67,23 +71,30 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .general: .settings
         case .projects: .folder
         case .vocabulary: .vocabulary
+        case .ai: .ai
         }
     }
 
-    /// Without the notes folder, which moved to each project (S56).
-    static let generalHeight: CGFloat = 596
-    /// The window's height on this tab, the boards' (`S-9-*`).
+    /// Without the notes folder, which moved to each project (S56), and the summary model, which moved to AI.
+    static let generalHeight: CGFloat = 438
+    /// The tab's height on this screen: the board's, or the screen's where that is less. Snapshots keep the board's, past the screen.
+    var fitted: CGFloat {
+        guard ProcessInfo.processInfo.environment["APP_SNAPSHOT"] == nil, let screen = NSScreen.main?.visibleFrame.height else { return height }
+        return min(height, screen)
+    }
+
+    /// The window's height on this tab, the boards' (`S-9-*`, `S-12-settings-*`, `S-13-settings-ai*`).
     var height: CGFloat {
         switch self {
         case .general: Self.generalHeight
         case .projects: 900
         case .vocabulary: 400
+        case .ai: 648
         }
     }
 }
 
 struct GeneralSettings: View {
-    @AppStorage("ollamaModel") private var ollamaModel = "gemma4:12b"
     @AppStorage(CallAudio.key) private var computerAudio = true
 
     var body: some View {
@@ -91,9 +102,6 @@ struct GeneralSettings: View {
             SettingsSection("Recording", note: computerAudio ? "Also records what the Mac plays, such as the other people in a call."
                                                              : "Off: only your microphone is recorded. The other people in a call are lost.") {
                 SettingsRow("Record call audio") { SettingsLatch(isOn: $computerAudio, name: "Record call audio") }
-            }
-            SettingsSection("Summary", note: "If it is missing, get it with ollama pull \(ollamaModel).") {
-                SettingsRow("Summary model") { Field("Summary model", text: $ollamaModel).frame(width: 200) }
             }
             SettingsSection("Folders", note: "Recordings stay until you delete them.") {
                 SettingsRow("Whisper models") { showInFinder(Engine.modelsDir, "Whisper models") }
@@ -112,10 +120,11 @@ struct GeneralSettings: View {
         } label: { KeyLabel("Show in Finder") }
             .buttonStyle(.key(.small))
             .accessibilityLabel("Show in Finder, \(name)")
+            .disabled(folder == Microphone.folder && ProjectStore.shared.unavailable)
     }
 }
 
-/// Settings › Projects (board `S-12-settings-projects`): the list, and the chosen project's name, folder and notes copy.
+/// Settings › Projects (boards `S-12-settings-*`): the list, and the chosen project's name, folder and notes copy.
 struct ProjectsSettings: View {
     @Environment(AppModel.self) private var model
     /// The project whose settings show under the list; the current one until another row is clicked.
@@ -124,7 +133,7 @@ struct ProjectsSettings: View {
 
     var body: some View {
         let store = ProjectStore.shared
-        let project = store.projects.list.first { $0.id == chosen } ?? store.current
+        let project = store.project(chosen) ?? store.current
         VStack(alignment: .leading, spacing: Instrument.settingsSectionGap) {
             SettingsSection("Projects", note: "Remove takes a project off this list. Its files stay.") {
                 // One part of the section: no groove between the list and its keys.
@@ -133,6 +142,8 @@ struct ProjectsSettings: View {
                     ForEach(store.projects.list) { each in
                         ProjectRow(project: each, chosen: each.id == project.id, current: each.id == store.current.id,
                                    gone: store.gone(each)) {
+                            // The click takes no focus from the Name field, so its commit would come after the name was reset.
+                            renameIfChanged(project)
                             chosen = each.id
                         }
                     }
@@ -150,7 +161,7 @@ struct ProjectsSettings: View {
             }
             SettingsSection(project.name, note: "Edits to the copies are not read back.") {
                 SettingsRow("Name") {
-                    Field("Name", text: $name) { if name != project.name { model.renameProject(project.id, to: name) }; name = current?.name ?? name }
+                    Field("Name", text: $name) { renameIfChanged(project); name = current?.name ?? name }
                         .frame(width: 240)
                 }
                 SettingsRow("Folder") {
@@ -165,6 +176,8 @@ struct ProjectsSettings: View {
                         Button { model.chooseFolder(for: project.id, inSettings: true) } label: { KeyLabel("Choose Folder…") }
                             .buttonStyle(.key(.small))
                             .accessibilityLabel("Choose Folder…, \(project.name)")
+                            // As Remove: the open project's folder changes only when it may switch.
+                            .disabled(project.id == store.current.id && !model.canSwitchProject)
                     }
                 }
                 SettingsRow("Also save transcripts to a folder") {
@@ -187,7 +200,7 @@ struct ProjectsSettings: View {
                     }
                 }
                 SettingsRow("Copy only anonymized transcripts") {
-                    SettingsLatch(isOn: notes(project, \.anonymizedOnly), name: "Copy only anonymized transcripts").disabled(!project.notes.enabled)
+                    SettingsLatch(isOn: notes(project, \.anonymizedOnly), name: "Copy only anonymized transcripts")
                 }
             }
         }
@@ -196,10 +209,96 @@ struct ProjectsSettings: View {
         .onChange(of: project.name) { name = project.name }
     }
 
-    private var current: Project? { ProjectStore.shared.projects.list.first { $0.id == chosen } ?? ProjectStore.shared.current }
+    private var current: Project? { ProjectStore.shared.project(chosen) ?? ProjectStore.shared.current }
+
+    private func renameIfChanged(_ project: Project) {
+        if name != project.name { model.renameProject(project.id, to: name) }
+    }
 
     private func notes(_ project: Project, _ key: WritableKeyPath<Project.Notes, Bool>) -> Binding<Bool> {
         Binding(get: { project.notes[keyPath: key] }, set: { value in model.setNotes(of: project.id) { $0[keyPath: key] = value } })
+    }
+}
+
+extension AgentSetup {
+    /// The binary an agent's client starts with `--mcp`: this app's. Snapshots show the boards' installed app, never this Mac's home.
+    static var binary: String {
+        ProcessInfo.processInfo.environment["APP_SNAPSHOT"] != nil ? "/Applications/Transcript.app/Contents/MacOS/Transcript"
+            : Bundle.main.executablePath ?? ""
+    }
+
+    /// The privacy fact beside agent access, in Settings and onboarding.
+    static let leavesThisMac = "An online AI app sends what it reads to its model. A local one, such as LM Studio, keeps it on this Mac."
+}
+
+/// The AI tab (boards `S-13-settings-ai*`): which AI apps are connected and the key to connect one, what they may read of each project,
+/// and the local summary model.
+struct AISettings: View {
+    @AppStorage("ollamaModel") private var ollamaModel = "gemma4:12b"
+    @Environment(AppModel.self) private var model
+
+    /// Onboarding's pull goes on after it: the model it brings becomes the one above when it is in.
+    private var summaryNote: String {
+        if let coming = model.summaryModelComing { return StartDisplay.downloading(coming.name, coming.done) }
+        return "If it is missing, get it with `ollama pull \(ollamaModel)`."
+    }
+
+    var body: some View {
+        @Bindable var apps = ConnectApps.shared
+        VStack(alignment: .leading, spacing: Instrument.settingsSectionGap) {
+            SettingsSection("AI apps") {
+                SettingsRow(apps.summary ?? "No app is connected") { ConnectAppKey(isOpen: $apps.openInSettings) }
+            }
+            .task { await apps.refresh() }
+            SettingsSection("What AI apps can read", note: AgentSetup.leavesThisMac) {
+                ForEach(ProjectStore.shared.projects.list) { project in
+                    SettingsRow {
+                        Typeset(project.name, .body, Instrument.ink).lineLimit(1).truncationMode(.tail).help(project.name)
+                    } control: {
+                        AgentReachChoice(project: project)
+                    }
+                }
+            }
+            SettingsSection("Summary", note: summaryNote) {
+                SettingsRow("Summary model") { Field("Summary model", text: $ollamaModel).frame(width: 200) }
+            }
+        }
+        .padding(.bottom, 32)
+        .connectAppSheet(isOpen: $apps.openInSettings)
+    }
+}
+
+/// Off, Anonymized or All for one project: the AI tab's rows and onboarding's.
+struct AgentReachChoice: View {
+    let project: Project
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Choice("What AI apps can read in \(project.name)", selection: model.reach(of: project.id),
+               options: [.init("Off", Project.AgentAccess.Reach.off), .init("Anonymized", .anonymized), .init("All", .all)], look: .joined)
+            .fixedSize()
+    }
+}
+
+extension AppModel {
+    /// Saved at once, and read from the store on each get: `Transcript --mcp` reads the settings again on each call.
+    func reach(of id: UUID) -> Binding<Project.AgentAccess.Reach> {
+        Binding { ProjectStore.shared.project(id)?.agents.reach ?? .off } set: { reach in ProjectStore.shared.change { $0.setReach(id, to: reach) } }
+    }
+}
+
+/// Connect App… in the app menu: the AI tab, with the Connect App sheet open.
+struct ConnectAppItem: View {
+    let model: AppModel
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        Button("Connect App…") {
+            model.settingsTab = .ai
+            ConnectApps.shared.openInSettings = true
+            openSettings()
+        }
+        .keyboardShortcut("k", modifiers: [.command, .control])
     }
 }
 
@@ -270,7 +369,7 @@ struct SettingsSection<Rows: View>: View {
                     }
                 }
             }
-            if let note { Typeset(note, .note, Instrument.ink2).padding(.top, 8) }
+            if let note { CodeWords(text: note, style: .note).padding(.top, 8) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -298,28 +397,33 @@ struct SettingsRow<Name: View, Control: View>: View {
     }
 }
 
-/// Names and terms every transcription should spell right, app and CLI.
+/// Names and terms every transcription in the current project should spell right, app and CLI.
 struct VocabularySettings: View {
-    @AppStorage("vocabulary") private var vocabulary = ""
+    @Bindable private var store = ProjectStore.shared
     @FocusState private var focused: Bool
 
     var body: some View {
-        let note = Vocabulary.fitNote(Vocabulary.terms(from: vocabulary))
+        let note = Vocabulary.fitNote(store.vocabularyTerms)
         VStack(alignment: .leading, spacing: 0) {
+            // Each project has its own list (#173): the title says whose this is.
+            Typeset(store.current.name, .label, Instrument.ink2)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.bottom, 10)
             // A TextEditor, not a vertical TextField: there Return would submit instead of starting a new line.
-            TextEditor(text: $vocabulary)
+            TextEditor(text: $store.vocabulary)
                 .padding(.horizontal, -5) // the text view's own inset: the words start where the board's do
-                .typeset(vocabulary, .said, Instrument.ink)
+                .typeset(store.vocabulary, .said, Instrument.ink)
                 .autocorrectionDisabled()
                 .scrollContentBackground(.hidden)
                 .focused($focused)
                 .focusEffectDisabled()
-                .accessibilityLabel("Vocabulary terms")
+                .accessibilityLabel("Vocabulary for \(store.current.name)")
                 .padding(EdgeInsets(top: 16, leading: 20, bottom: 16, trailing: 20))
                 .frame(height: 190)
                 .opening(.paper)
                 .overlay { if focused { FocusRing(corner: 30, out: Instrument.ringField) } }
             Typeset("One name or term per line, spelled right.", .note, Instrument.ink2).padding(.top, 8)
+            Typeset("Used only for recordings in this project. Switch project in the sidebar to edit another.", .note, Instrument.ink2)
             if let note { Typeset(note, .note, Instrument.ink2) }
         }
     }

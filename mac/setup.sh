@@ -6,7 +6,7 @@ source "$here/app.env"
 "$here/tools/install-requirements.sh"
 # cmake builds the whisper-cli that goes inside the app (tools/build-whisper.sh).
 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install cmake
-"$here/build.sh"
+"$here/build.sh" --install
 
 # The first run also downloads the speaker models (23 MB). After that everything works offline.
 "$here/tools/make-test-audio.sh"

@@ -100,7 +100,9 @@ private func fetch(_ url: URL, to destination: URL) async throws {
 @Test func aServerThatIgnoresTheRangeStartsTheFileOver() async throws {
     let url = Server.serve(.init(body: model, honorsRange: false))
     let destination = try folder().appending(path: "m.bin")
+    #expect(ModelDownload.fetched(for: destination) == 0)
     try model.prefix(3_000).write(to: ModelDownload.partial(for: destination))
+    #expect(ModelDownload.fetched(for: destination) == 3_000)
     try await fetch(url, to: destination)
     #expect(Server.ranges(url) == ["bytes=3000-"])
     #expect(try Data(contentsOf: destination) == model)

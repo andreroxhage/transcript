@@ -15,7 +15,10 @@ public struct Follow: Sendable, Equatable {
     public enum Back: Sendable { case up, down }
 
     /// The turn at the top of the page, cut by the running head: three above the playing one while following.
-    public func first(playing: Int) -> Int { top ? 0 : away ?? max(0, playing - 3) }
+    public func first(playing: Int) -> Int { top ? 0 : away ?? Self.fourth(playing) }
+
+    /// The turn at the top of the page that shows `turn` fourth.
+    public static func fourth(_ turn: Int) -> Int { max(0, turn - 3) }
 
     /// The back key shows while the playing turn is off the page the owner scrolled to.
     public func back(playing: Int) -> Back? {

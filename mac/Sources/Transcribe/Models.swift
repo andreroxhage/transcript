@@ -11,7 +11,7 @@ struct LibraryItem: Identifiable, Hashable {
     var audio: URL?
     var markdown: URL?
     var date = Date.distantFuture
-    /// The transcript's heading. Empty until transcribed.
+    /// The transcript's heading, or the title given to a recording before its transcript. Empty until one is given.
     var title = ""
     var summarized = false
     var duration: TimeInterval?
@@ -67,7 +67,7 @@ struct AnonymizedCopy {
         (self.people, self.base, self.original) = (people, base, original)
         self.saved = Anonymizer.anonymize(saved, people: people)
         text = Anonymizer.text(of: self.saved, fileName: base)
-        leftovers = Anonymizer.leftovers(in: text, people: people)
+        leftovers = Anonymizer.wordsToCheck(in: text, people: people)
     }
 }
 
@@ -87,8 +87,10 @@ final class AppModel {
     var transcribing = false
     /// The transcript the local model is summarizing, open or not. One at a time.
     var summarizingURL: URL? { didSet { renameIfWaiting() } }
-    /// The transcript whose new title waits for its run or summary to end before it renames the files (S56-G9).
-    private var renameWaiting: URL?
+    /// The transcripts whose new titles wait for their run or summary to end before they rename the files (S56-G9).
+    private var renameWaiting: Set<URL> = []
+    /// The open file was given a title before it had a transcript: its run's transcript gets it, and the files are named by it.
+    private var titled = false
     /// Drops a summary of turns that Transcribe Again replaced.
     private var summaryRun = 0
     /// The open transcript is being summarized.
@@ -104,12 +106,93 @@ final class AppModel {
     /// Where the open transcript's copy in the notes folder is, saved with it, so a rename moves the copy.
     private var notesCopy: String?
     var anonymizing = false
+    /// Suggested fixes (#168) by transcript: looked for after each run with a vocabulary or context, kept until the owner accepts or
+    /// rejects them. The found ones are kept in `pendingFixesFile` too, so they are there after a restart.
+    var fixes: [URL: Fixes] = [:] { didSet { keepFixes(oldValue) } }
+    enum Fixes {
+        /// The local model is reading the transcript; the number tells a later run's search from this one.
+        case finding(Int)
+        case found([SuggestedFix])
+        /// The local model is missing or failed: the transcript is as Whisper wrote it.
+        case skipped(Failure)
+    }
+    @ObservationIgnored private var fixRuns = 0
+    /// The search under way: it never runs beside Whisper and the diarizer, and stops when another transcript opens (story 36).
+    @ObservationIgnored private var fixSearch: Task<Void, Never>?
+    /// The language of a run that just saved, whose search starts once the run is over.
+    @ObservationIgnored private var fixesDue: String?
+    /// Where the fixes not reviewed yet wait across a restart: beside the library's data, never in a transcript (opening one must not
+    /// rewrite it). Self-tests keep theirs in their temporary folder; snapshots (each state sets its own fixes) and other headless
+    /// runs keep none.
+    static var pendingFixesFile: URL? {
+        if let test = CLI.selfTestFolder { return test.appending(path: "Suggested Fixes.json") }
+        let snapshot = ProcessInfo.processInfo.environment["APP_SNAPSHOT"] != nil
+        return snapshot || CLI.requested ? nil : Engine.support.appending(path: "Suggested Fixes.json")
+    }
+
+    /// Writes the found fixes that changed to `pendingFixesFile`. Only the open transcript's: its turns tell it from another at its path.
+    private func keepFixes(_ old: [URL: Fixes]) {
+        guard let file = Self.pendingFixesFile else { return }
+        func found(_ fixes: Fixes?) -> [SuggestedFix] { if case .found(let found)? = fixes { found } else { [] } }
+        let changed = Set(old.keys).union(fixes.keys).filter { found(old[$0]) != found(fixes[$0]) }
+        guard !changed.isEmpty else { return }
+        let before = PendingFixes.read(file)
+        var store = before
+        for url in changed where url == markdownURL || found(fixes[url]).isEmpty {
+            store.set(found(fixes[url]), at: Self.fixesKey(url), turns: turns)
+        }
+        if store != before { try? store.write(to: file) }
+    }
+
+    /// The open transcript's fixes from before a restart, those that still hold; the stale ones are dropped.
+    private func readPendingFixes() {
+        guard let file = Self.pendingFixesFile, let url = markdownURL, fixes[url] == nil else { return }
+        var store = PendingFixes.read(file)
+        let key = Self.fixesKey(url), kept = store.fixes(at: key, turns: turns), before = store
+        store.set(kept, at: key, turns: turns)
+        if store != before { try? store.write(to: file) }
+        if !kept.isEmpty { fixes[url] = .found(kept) }
+    }
+
+    /// A transcript's place in the store: its folder as the disk has it (/var is /private/var), whether or not the file is there.
+    private static func fixesKey(_ url: URL) -> String {
+        url.deletingLastPathComponent().resolvingSymlinksInPath().appending(path: url.lastPathComponent).path
+    }
+
+    /// A trashed transcript's fixes go with it.
+    private static func forgetFixes(at url: URL) {
+        guard let file = pendingFixesFile else { return }
+        var store = PendingFixes.read(file)
+        let before = store
+        store.set([], at: fixesKey(url), turns: [])
+        if store != before { try? store.write(to: file) }
+    }
+
+    /// The open transcript's suggested fixes.
+    var currentFixes: Fixes? { markdownURL.flatMap { fixes[$0] } }
+    var suggested: [SuggestedFix] { if case .found(let found) = currentFixes { found } else { [] } }
+    /// The Suggested Fixes sheet. Each time it opens every fix is checked.
+    var reviewingFixes = false { didSet { if reviewingFixes && !oldValue { rejectedFixes = [] } } }
+    /// The heard words of the fixes the owner unchecked in the sheet.
+    var rejectedFixes: Set<String> = []
+
+    func setFix(_ fix: SuggestedFix, accepted: Bool) {
+        if accepted { rejectedFixes.remove(fix.heard) } else { rejectedFixes.insert(fix.heard) }
+    }
     /// The alert: its problem is the title, its fix the message. At launch: why the library could not move (S50-D2).
     var error: Failure? = DataMove.atLaunch.failure
     /// Why Summarize failed, shown in the summary's place instead of an alert. Only for the open transcript.
     var summaryError: Failure?
-    /// Shows the transcription settings for an open recording, also when it has a transcript.
-    var preparing = false
+    /// Shows the transcription settings for an open recording, also when it has a transcript. Transcribe Again starts from the
+    /// context the transcript was made with.
+    var preparing = false { didSet { if preparing && !oldValue { context = savedContext } } }
+    /// What the owner says about the recording for its next run (#167): typed before or while recording, on a file ready to transcribe,
+    /// or in Transcribe Again. Empty for each new recording; read-only while it runs.
+    var context = ""
+    /// The context the open transcript was made with, saved with it.
+    private var savedContext = ""
+    /// The open transcript was made by Anonymize: kept on every save, so agents still tell it from an original.
+    private var madeByAnonymize = false
     /// The open file's last transcription found no turns. Nothing is saved, so reopening it shows File ready.
     var noSpeech = false
     /// What a drag over the window holds, while it hovers (boards `S-3-drop-*`).
@@ -132,6 +215,78 @@ final class AppModel {
     var shownSearch = ""
     /// Edit > Search Transcripts: each press gives the search field focus.
     var searchRequests = 0
+    /// File › Rename asks the list for the chosen row's field.
+    var renameRequests = 0
+
+    // MARK: Find in Transcript
+
+    /// Edit > Find in Transcript (Command-F): the find bar is open over the paper.
+    var finding = false
+    /// Its words. A change goes to the first match.
+    var findText = "" {
+        didSet {
+            // The field writes its text back when it appears.
+            guard findText != oldValue else { return }
+            findAt = 0
+            jumpToMatch()
+        }
+    }
+    /// The current match's place in `matches`.
+    private(set) var findAt = 0
+    /// Each press of Command-F gives the find field focus.
+    var findRequests = 0
+    /// Each move to a match: the page goes there.
+    private(set) var findJumps = 0
+    /// Just moved to a match: it flashes, then stays lit.
+    private(set) var findFlash = false
+
+    /// Where the find bar's words stand in the turns shown.
+    var matches: [TranscriptFind.Match] {
+        guard finding else { return [] }
+        return TranscriptFind.matches(of: findText, in: turns.map(\.text)).filter { !starredOnly || turns[$0.turn].starred }
+    }
+
+    var currentMatch: TranscriptFind.Match? {
+        let matches = matches
+        return matches.isEmpty ? nil : matches[min(findAt, matches.count - 1)]
+    }
+
+    func startFind() {
+        finding = true
+        // After the bar is there, so that its field takes the focus.
+        DispatchQueue.main.async { self.findRequests += 1 }
+        jumpToMatch()
+    }
+
+    /// Find Next (Command-G) and Find Previous (Shift-Command-G), around the ends.
+    func findStep(_ by: Int) {
+        guard finding else { return startFind() }
+        findAt = TranscriptFind.step(findAt, by: by, count: matches.count)
+        jumpToMatch()
+    }
+
+    /// A library search's result opened: the page at the words' first place in the turns, if they stand there.
+    func find(_ words: String) {
+        guard !words.isEmpty else { return }
+        finding = true
+        // A new text goes to its first match by itself.
+        if findText == words { findAt = 0; jumpToMatch() } else { findText = words }
+        if matches.isEmpty { finding = false }
+    }
+
+    private func jumpToMatch() {
+        guard finding, let match = currentMatch else { return }
+        // A long meeting's page stays there, also while it plays.
+        follow = Follow(away: Follow.fourth(match.turn))
+        findJumps += 1
+        // A snapshot shows the match as it stays.
+        findFlash = !Snapshot.still
+        Task { [findJumps] in
+            try? await Task.sleep(for: .milliseconds(350))
+            if findJumps == self.findJumps { findFlash = false }
+        }
+    }
+
     var selection: String?
     static var folder: URL { Microphone.folder }
     static let audioTypes: Set = ["caf", "m4a", "mp3", "wav", "aiff", "aif", "mp4", "mov", "m4v"]
@@ -149,14 +304,15 @@ final class AppModel {
     var talkShare: [String: Double] { Transcript.talkShare(turns) }
     var item: LibraryItem? { library.first { $0.id == selection } }
     var isAnonymized: Bool { markdownURL?.deletingPathExtension().lastPathComponent.hasSuffix(Self.anonymizedSuffix) == true }
-    static let anonymizedSuffix = " (anonymized)"
+    static let anonymizedSuffix = Anonymizer.copySuffix
     /// The anonymized copy's original, when it is in the library.
     var original: LibraryItem? { isAnonymized ? library.first { $0.copyID == selection } : nil }
     /// The copy's file name without the suffix. The file name is shared too, and a "/" in a label would make it a folder.
     static func anonymizedBase(_ name: String, people: [Person]) -> String {
         Anonymizer.apply(people, to: name).replacingOccurrences(of: "/", with: "-")
     }
-    var canAnonymize: Bool { !turns.isEmpty && !busy && !isAnonymized && recordingStarted == nil }
+    // Not while its summary is written: the summary's save changes the text the names were found in.
+    var canAnonymize: Bool { !turns.isEmpty && !busy && !isAnonymized && recordingStarted == nil && !summarizing }
     /// Where the running transcription is; nil when none runs.
     var phase: RunPhase?
     /// The running transcription, so Cancel can stop it. True if it ran to its end, false if cancelled.
@@ -165,8 +321,17 @@ final class AppModel {
     @ObservationIgnored private var runs = 0
     /// The Whisper models in the models folder: read when a file opens and when the app comes to the front, not at every drawing.
     var installedModels = Engine.installedModels()
-    /// Memory, chip and free disk for the models' fit; read with `installedModels`. Snapshots set a made-up Mac.
-    var thisMac = Engine.thisMac()
+    /// Memory, chip and disk for the models' fit, read with `installedModels`, and the downloads running now. Snapshots set a made-up Mac.
+    var thisMac: ThisMac {
+        get {
+            var mac = macRead
+            if let download, download.failure == nil { mac.fetching.insert(download.model) }
+            if case .running = summaryDownload, let name = SummaryPull.shared.name { mac.fetching.insert(name) }
+            return mac
+        }
+        set { macRead = newValue }
+    }
+    private var macRead = Engine.thisMac()
     /// The model downloading now, how far (0…1), or why it stopped (S43-D5). One at a time.
     var download: (model: String, done: Double, failure: String?)?
     @ObservationIgnored private var downloading: Task<Void, Never>?
@@ -176,10 +341,10 @@ final class AppModel {
     @ObservationIgnored private var downloadStart: (date: Date, done: Double)?
     /// Seconds until the running download ends, from its pace so far; nil until it has one. Snapshots set it.
     var downloadLeft: Double?
-    /// The display's status while a model downloads: "Downloading KB-Whisper Large · 42 %" (S48 G3).
+    /// The display's status while a model downloads: "Downloading KB-Whisper Large (Swedish)… 42 %" (S48 G3).
     var downloadWord: String? {
         guard let download, download.failure == nil else { return nil }
-        return "Downloading \(WhisperModel.named(download.model)?.shortTitle ?? download.model) · \(Int(download.done * 100)) %"
+        return StartDisplay.downloading(Format.model(download.model), download.done)
     }
     /// Try a Sample before the model is in (S48 G4): this recording transcribes on its own when the download ends.
     var waitingSample: URL?
@@ -206,6 +371,74 @@ final class AppModel {
             $0.edit(at: index, from: text, to: old, undoManager: undoManager)
         }
         undoManager?.setActionName("Edit Text")
+        // Only the owner's own edit teaches; an undo or redo takes the offer away.
+        let teaches = undoManager?.isUndoing != true && undoManager?.isRedoing != true
+        offer = teaches ? Vocabulary.lesson(from: old, to: text, in: turns.map(\.text)).map { EditOffer(index: index, text: text, lesson: $0) } : nil
+    }
+
+    /// What the last turn edit offers: Fix N More and Add to Vocabulary, under that turn. Nothing happens without a click.
+    var offer: EditOffer?
+    struct EditOffer {
+        let index: Int
+        /// The turn's text after the edit: the offer shows only while the turn still says it (another transcript may be open).
+        var text: String
+        var lesson: Vocabulary.Lesson
+    }
+    /// The offer for the open transcript, if its turn still says what was written.
+    var currentOffer: EditOffer? {
+        offer.flatMap { turns.indices.contains($0.index) && turns[$0.index].text == $0.text ? $0 : nil }
+    }
+    /// There is an offer and `vocabulary` (the current project's, as the views read it) does not have its new words yet.
+    func canAddToVocabulary(_ vocabulary: String) -> Bool {
+        guard let offer = currentOffer else { return false }
+        return !Vocabulary.terms(from: vocabulary).contains { $0.caseInsensitiveCompare(offer.lesson.written) == .orderedSame }
+    }
+
+    /// Writes the offer's new words in every other place that still has the replaced ones; Edit > Undo takes all back in one step.
+    func fixMore(undoManager: UndoManager?) {
+        guard var offer = currentOffer, offer.lesson.more > 0 else { return }
+        let before = turns.map(\.text), texts = before.map { Vocabulary.fix($0, offer.lesson) }
+        let title = "Fix \(offer.lesson.more) More"
+        offer.text = texts[offer.index]
+        offer.lesson = Vocabulary.Lesson(heard: offer.lesson.heard, written: offer.lesson.written, more: 0)
+        setTexts(texts, from: before, action: title, offer: offer, undoManager: undoManager)
+    }
+
+    /// Undo goes by position and another transcript may be open by now, so every turn must still say `old`. `offer` is the one
+    /// after the change: Undo brings back the one before it, Redo this one again (#166).
+    private func setTexts(_ texts: [String], from old: [String], action: String, offer: EditOffer?, undoManager: UndoManager?) {
+        guard turns.map(\.text) == old, texts.count == old.count else { return }
+        let before = self.offer
+        for index in turns.indices { turns[index].text = texts[index] }
+        self.offer = offer
+        save()
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] in
+            $0.setTexts(old, from: texts, action: action, offer: before, undoManager: undoManager)
+        }
+        undoManager?.setActionName(action)
+    }
+
+    /// Adds the offer's new words to the current project's vocabulary, on a line of their own; Edit > Undo takes them out.
+    func addToVocabulary(undoManager: UndoManager?) {
+        let project = ProjectStore.shared.current, old = project.vocabulary
+        guard canAddToVocabulary(old), let offer = currentOffer else { return }
+        let new = old.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? offer.lesson.written
+            : old.hasSuffix("\n") ? old + offer.lesson.written : old + "\n" + offer.lesson.written
+        setVocabulary(new, from: old, of: project.id, offer: offer, undoManager: undoManager)
+    }
+
+    /// By project id: the owner may have switched project before Undo. `offer` as for `setTexts`: Undo brings back the offer as
+    /// it was before the words went in.
+    private func setVocabulary(_ new: String, from old: String, of id: UUID, offer: EditOffer? = nil, undoManager: UndoManager?) {
+        let store = ProjectStore.shared
+        guard store.projects.list.first(where: { $0.id == id })?.vocabulary == old else { return }
+        let before = self.offer
+        store.change { $0.setVocabulary(id, to: new) }
+        if let offer { self.offer = offer }
+        undoManager?.registerUndo(withTarget: self) { [weak undoManager] in
+            $0.setVocabulary(old, from: new, of: id, offer: before, undoManager: undoManager)
+        }
+        undoManager?.setActionName("Add to Vocabulary")
     }
 
     /// Stars a turn that matters, or removes the star; Edit > Undo puts it back.
@@ -287,6 +520,7 @@ final class AppModel {
             } else {
                 item.audio = url
                 item.duration = Self.duration(of: url)
+                if item.title.isEmpty { item.title = RecordingTitle.read(url) ?? "" }
             }
             item.date = min(item.date, (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .now)
             items[id] = item
@@ -323,6 +557,8 @@ final class AppModel {
             }
             return
         }
+        // Already open: opening it again would stop and rewind playback and close the find bar.
+        guard id != selection else { return }
         open(url)
     }
 
@@ -333,6 +569,8 @@ final class AppModel {
         stop()
         endArrival()
         refreshModels()
+        endFixSearch()
+        offer = nil
         turns = []
         names = [:]
         summary = ""
@@ -340,9 +578,13 @@ final class AppModel {
         people = []
         notesCopy = nil
         preparing = false
+        (context, savedContext) = ("", "")
+        madeByAnonymize = false
         noSpeech = false
+        titled = false
         starredOnly = false
         editingTurn = nil
+        finding = false
         language = UserDefaults.standard.string(forKey: "language") ?? "sv"
         if url.pathExtension.lowercased() == "md" {
             file = nil
@@ -359,11 +601,16 @@ final class AppModel {
             summary = saved.summary
             people = saved.people
             notesCopy = saved.notesCopy
+            (context, savedContext) = (saved.context, saved.context)
+            madeByAnonymize = saved.anonymized
             if !saved.title.isEmpty { title = saved.title }
             language = Language.code(english: saved.language)
             if file == nil, let path = saved.recording, FileManager.default.fileExists(atPath: path) {
                 file = URL(fileURLWithPath: path)
             }
+            readPendingFixes()
+        } else if let given = file.flatMap(RecordingTitle.read) {
+            (title, titled) = (given, true)
         }
         makePlayer()
         selection = markdownURL?.deletingPathExtension().lastPathComponent
@@ -374,6 +621,7 @@ final class AppModel {
         InPlaceField.endEditing()
         stop()
         endArrival()
+        endFixSearch()
         file = nil
         markdownURL = nil
         turns = []
@@ -383,9 +631,13 @@ final class AppModel {
         people = []
         notesCopy = nil
         preparing = false
+        (context, savedContext) = ("", "")
+        madeByAnonymize = false
         noSpeech = false
+        titled = false
         starredOnly = false
         editingTurn = nil
+        finding = false
         selection = nil
         makePlayer()
     }
@@ -403,7 +655,10 @@ final class AppModel {
 
     func refreshModels() {
         installedModels = Engine.installedModels()
-        if Snapshot.voice == nil { thisMac = Engine.thisMac() }
+        guard Snapshot.voice == nil else { return }
+        var mac = Engine.thisMac()
+        mac.fetched.merge(SummaryPull.shared.fetched) { speech, _ in speech }
+        thisMac = mac
     }
 
     /// What keeps a model from transcribing, as the display says it; nil when it can.
@@ -424,13 +679,19 @@ final class AppModel {
         }
     }
 
+    /// In the catalog, not on this Mac, and fits: a Download key for it does something.
+    func canFetch(_ name: String) -> Bool {
+        guard let entry = WhisperModel.named(name), isMissing(name) else { return false }
+        if case .doesNotFit = entry.fit(on: thisMac, installed: false) { return false }
+        return true
+    }
+
     /// Starts a picked model's download when it is in the catalog, not on this Mac, and fits; a new pick stops the one running.
     func fetchModel(_ name: String) {
         guard Snapshot.voice == nil, download?.model != name || download?.failure != nil else { return }
         downloading?.cancel()
         download = nil
-        guard let entry = WhisperModel.named(name), !installedModels.contains(name) else { return }
-        if case .doesNotFit = entry.fit(on: thisMac, installed: false) { return }
+        guard canFetch(name), let entry = WhisperModel.named(name) else { return }
         download = (name, 0, nil)
         (downloadStart, downloadLeft) = (nil, nil)
         downloads += 1
@@ -443,7 +704,7 @@ final class AppModel {
                 if !FileManager.default.fileExists(atPath: Engine.vadFile.path) {
                     try await ModelDownload.file(from: VoiceModel.silero.url, to: Engine.vadFile) { _ in }
                 }
-                try await ModelDownload.file(from: entry.url, to: Engine.modelsDir.appending(path: "\(name).bin")) { done in
+                try await ModelDownload.file(from: entry.url, to: ModelFolders.model(name, in: Engine.support)) { done in
                     // URLSession reports every few kilobytes; the display shows whole percents.
                     guard percent.withLock({ old in defer { old = Int(done * 100) }; return old != Int(done * 100) }) else { return }
                     Task { @MainActor in if self.downloads == id, self.download?.failure == nil { self.downloaded(done) } }
@@ -460,8 +721,22 @@ final class AppModel {
                 default: error.localizedDescription
                 }
                 download?.failure = reason
+                sayDownloadStopped()
             }
         }
+    }
+
+    /// VoiceOver: once, as it stops, whatever shows then.
+    private func sayDownloadStopped() {
+        if let reason = download?.failure { sayOverHeadline(Onboarding.downloadStopped(.speech, reason)) }
+    }
+
+    /// VoiceOver: over the headline it reads as a step opens.
+    func sayOverHeadline(_ text: String) {
+        guard Snapshot.voice == nil else { return }
+        var words = AttributedString(text)
+        words.accessibilitySpeechAnnouncementPriority = .high
+        AccessibilityNotification.Announcement(words).post()
     }
 
     private func downloaded(_ done: Double) {
@@ -530,7 +805,7 @@ final class AppModel {
     /// Next to a recording in the library. A file from elsewhere gets its own name in the library.
     private func transcriptURL(for audio: URL) -> URL {
         let base = audio.deletingPathExtension().lastPathComponent
-        if audio.deletingLastPathComponent().standardizedFileURL == Self.folder.standardizedFileURL {
+        if Self.inLibrary(audio) {
             return Self.folder.appending(path: "\(base).md")
         }
         var number = 1
@@ -550,6 +825,11 @@ final class AppModel {
     func save() {
         namesChanged = false
         guard let markdownURL, !turns.isEmpty else { return }
+        // An edit can take away the words a fix would change.
+        if case .found(let found)? = fixes[markdownURL] {
+            let fresh = SuggestedFixes.fresh(found, in: turns.map(\.text))
+            if fresh != found { fixes[markdownURL] = .found(fresh) }
+        }
         do {
             try saveFile(markdownURL)
         } catch {
@@ -578,24 +858,60 @@ final class AppModel {
         Self.setCreationDate(date, of: url)
     }
 
-    /// A new title from the library's row: the page's title edit, so the notes copy moves with it. Only a transcript has a title.
+    /// What has a title of its own to rename: a transcript or a recording. While a run or a recording locks the library, only the
+    /// file being transcribed.
+    func canRename(_ item: LibraryItem) -> Bool {
+        switch stage(of: item) {
+        case .recorded, .waiting, .transcribed, .summarized, .anonymized: canOpenFile
+        case .transcribing: true
+        case .recording, .summarizing, .notTranscribed: false
+        }
+    }
+
+    /// A new title from the library's row: the page's title edit, so the notes copy moves with it.
     /// A rename finished by a click on another row renames its own row and leaves the choice on the row clicked.
     func rename(_ item: LibraryItem, to typed: String) {
-        guard item.markdown != nil, let new = Transcript.renamed(typed, from: item.displayTitle) else { return }
+        // Also when a run or a summary of it began while the field was open: what was typed is kept.
+        guard stage(of: item) != .recording, let new = Transcript.renamed(typed, from: item.displayTitle) else { return }
+        // A recording that is not open is named where it lies: opening it would close what is open, also a file from elsewhere.
+        if item.markdown == nil, item.id != selection || !Self.same(item.audio, file) {
+            if let audio = item.audio, Snapshot.voice == nil { _ = nameRecording(audio, new) }
+            return
+        }
         let chosen = selection
-        if item.id != chosen { select(item.id) }
+        if item.id != chosen {
+            // Opening it would take the page from the run or the recording, which saves into what is open.
+            guard canOpenFile else {
+                error = Failure("Could not rename “\(item.displayTitle)”", fix: "Another file is being recorded or transcribed. Rename it when that is done.")
+                return
+            }
+            select(item.id)
+        }
         // Not opened (its file is gone, or a made-up row): the title must not land on the transcript that is open.
-        if markdownURL == item.markdown {
+        if item.markdown == nil || markdownURL == item.markdown {
             title = new
             saveTitle()
         }
         if let chosen, chosen != item.id { select(chosen) }
     }
 
+    /// The file lies in the open project's folder; one from elsewhere is never renamed.
+    private static func inLibrary(_ url: URL) -> Bool { url.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL }
+
+    /// One file, also when one path has /private before it.
+    private static func same(_ a: URL?, _ b: URL?) -> Bool { a?.resolvingSymlinksInPath() == b?.resolvingSymlinksInPath() }
+
+    /// The item once a title being typed is saved: saving can name its files anew.
+    private func settled(_ item: LibraryItem) -> LibraryItem {
+        let open = item.id == selection
+        InPlaceField.endEditing()
+        return open ? self.item ?? item : item
+    }
+
     /// Moves a recording, its transcript and its notes copy to the Trash. A file from elsewhere stays where it is.
     func moveToTrash(_ item: LibraryItem) {
         // Before the files go: closing after them would save a pending edit back into the library.
-        InPlaceField.endEditing()
+        let item = settled(item)
         if item.id == selection { namesChanged = false }
         var urls = [item.audio, item.markdown].compactMap(\.self)
         if let copy = Self.notesCopyURL(item.markdown.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
@@ -609,6 +925,10 @@ final class AppModel {
         } catch {
             self.error = Failure("Could not move “\(item.displayTitle)” to the Trash",
                                  fix: "\(error.localizedDescription) Show it in Finder and move it from there.")
+        }
+        if let markdown = item.markdown, !FileManager.default.fileExists(atPath: markdown.path) {
+            fixes[markdown] = nil
+            Self.forgetFixes(at: markdown)
         }
         if item.id == selection { close() }
         refreshLibrary()
@@ -667,9 +987,20 @@ final class AppModel {
 
     /// When the microphone recording started, or nil when not recording.
     var recordingStarted: Date?
-    /// Set by snapshot mode too, for the library's live recording row.
+    /// The file being recorded; nil once Stop has saved it. Set by snapshot mode too, for the library's live recording row.
     var recordingURL: URL?
-    private var startingRecording = false
+    private(set) var startingRecording = false
+    /// What Record's gate is made of on this Mac (S58, `RecordGuard.swift`), read again when it may have changed.
+    var recordFacts = RecordGate.fine
+    /// The last recording heard digital silence and stopped itself; the start page warns until the next try, the app's return, or another microphone.
+    var heardNoSound = false
+    @ObservationIgnored var recordWatchers: [NSObjectProtocol] = []
+    /// The microphone and Record call audio as last read, so other defaults' changes read nothing again.
+    @ObservationIgnored var recordDefaults = ""
+    /// The window's model, for the notification observers of `watchRecordFacts`.
+    static weak var shared: AppModel?
+    /// A file may open: nothing runs, nothing records, and Record does not wait for the call-audio prompt (opening would wipe the context).
+    var canOpenFile: Bool { !busy && recordingStarted == nil && !startingRecording }
     /// The first computer-audio recording waits in `ComputerAudio.start` (`AudioDeviceStart`) until the owner answers
     /// the macOS permission prompt; the detail says so meanwhile.
     var waitingForPermission = false
@@ -696,53 +1027,302 @@ final class AppModel {
     var recordingComputerAudio = false
     /// The start card's Test Microphone popover shows, so its microphone is open. Recording turns it off.
     var testingMicrophone = false
-    /// The first launch's step that shows (S48); nil once onboarding is done. Snapshot mode and the CLI never start it.
-    var onboarding: OnboardingStep? = Snapshot.voice == nil && !CLI.requested && Onboarding.shows(.standard) ? .welcome : nil
-    /// What summaries need that this Mac lacks (S48 G6): onboarding's summaries step shows only when it is not `.ready`.
-    enum Summaries { case ready, noOllama, noModel }
-    var summaries = Summaries.ready
-    var onboardingSteps: [OnboardingStep] { Onboarding.steps(summariesReady: summaries == .ready) }
+    // MARK: Onboarding (V5, its own window: ADR 0004, `Onboarding/OnboardingWindow.swift`)
 
-    /// Asks the local Ollama for its models. A server that does not answer, with Ollama on this Mac, is only stopped: the summary says so later.
-    func checkSummaries() async {
-        let model = UserDefaults.standard.string(forKey: "ollamaModel") ?? ""
-        if let tags = await Engine.ollamaTags() {
-            summaries = Onboarding.ollamaHas(model, tags: tags) ? .ready : .noModel
-        } else {
-            summaries = Engine.ollamaApp != nil || Engine.ollamaCLI ? .ready : .noOllama
+    /// The onboarding that shows: its steps, fixed when it opens so the dots do not change under the user, and the step on screen.
+    struct OnboardingRun: Equatable {
+        var steps: [Onboarding.Step]
+        var step: Onboarding.Step
+        /// Opened at launch, in place of the main window, which shows when it ends.
+        var atLaunch = false
+        /// Get Model…, or a launch with no speech model: the model step alone, no dots.
+        var modelOnly: Bool { steps == [.model] }
+        /// Get Model…: the start and file pages show beside it, with their own language and model.
+        var beside: Bool { modelOnly && !atLaunch }
+    }
+
+    /// Nil while the onboarding window is closed. Setting it opens the window (ContentView, or the launch), nil closes it and shows
+    /// the main window. Snapshot mode and the CLI start none: snapshot mode sets it for the `V5-*` states.
+    var onboarding: OnboardingRun? = Snapshot.voice == nil && !CLI.requested
+        ? Onboarding.start(.standard, hasModel: !Engine.installedModels().isEmpty).map {
+            OnboardingRun(steps: Onboarding.steps(summariesReady: false, modelOnly: $0 == .model), step: $0, atLaunch: true)
+        } : nil
+    var summaries = SummariesState.ready
+    /// The summary model's pull through Ollama (decision 23): it keeps going after the step and after onboarding. Step 5's
+    /// `SummaryPull` runs it, the one way a pull starts.
+    var summaryDownload: SummaryDownload?
+    /// A summary model chosen on step 5, a row or a name typed: what Download pulls. Nil: the setting's, or a smaller one.
+    var summaryModelChoice: String?
+    /// The model `summaries` is `.ready` with, as Ollama last answered, and the setting (`ollamaModel`) at that time.
+    private var summaryModelFound: (name: String, setting: String)?
+    /// `ollama serve`, started by Open Ollama on a Mac with the tool alone.
+    @ObservationIgnored private var ollamaServer: Process?
+    /// Step 2's spoken languages, saved as they change (`setSpokenLanguages`).
+    var spokenLanguages = SpokenLanguages.load(.standard)
+    /// The speech model row the owner picked, now or before (the saved one); nil while the row follows the recommendation (decision 3).
+    var speechModelByHand: String? = Snapshot.voice == nil
+        ? SpeechModelChoice.held(saved: UserDefaults.standard.string(forKey: "whisperModel") ?? "", languages: .load(.standard), mac: Engine.thisMac())
+        : nil
+    /// Step 3: Allow was pressed and macOS's prompts show; Not Now was pressed.
+    var askingPermissions = false
+    var recordingNotNow = false
+    /// Counts the onboarding window's becoming key, so the folder's write check reads the disk again.
+    var folderCheck = 0
+
+    /// Escape and the close light end onboarding only once they may (decision 9).
+    var onboardingMayClose: Bool {
+        Onboarding.mayClose(modelOnDisk: !installedModels.isEmpty, downloading: download.map { $0.failure == nil } == true, anyModelFits: anyModelFits)
+    }
+
+    /// Some model of the catalog is on this Mac and runs, or can download and run.
+    var anyModelFits: Bool {
+        WhisperModel.catalog.contains { entry in
+            if case .doesNotFit = entry.fit(on: thisMac, installed: !isMissing(entry.name)) { false } else { true }
         }
     }
 
-    /// Download gemma4:12b (S48 G6): pulled through the local Ollama while onboarding goes on. A failure shows when a summary is asked for.
-    func pullSummaryModel(_ model: String) {
-        // Not checked again: onboarding has moved on, and a summary asked for later says the model is missing.
-        Task { try? await Engine.pull(model) }
+    /// Step 2's model rows: the recommendation from the spoken languages and this Mac, and the chosen row. From the models folder, not
+    /// `isMissing`: snapshot mode's answers the same for every model, and a board has one on this Mac (`V5-model-on-this-mac`).
+    var speechModelChoice: SpeechModelChoice {
+        SpeechModelChoice(languages: spokenLanguages, mac: thisMac, installed: Set(installedModels), chosenByHand: speechModelByHand)
     }
 
-    /// What macOS answered to onboarding's Allow (S48 G7); nil until it was pressed. Snapshots set it.
-    var permissions: (microphone: Bool?, callAudio: Bool?)?
+    /// Step 3's state, from macOS's answers and the record guard's facts.
+    var recordingStep: RecordingStepState { RecordingStepState(recordFacts, asking: askingPermissions, notNow: recordingNotNow) }
 
-    /// The microphone first, then call audio; each prompt shows once macOS has answered the one before.
+    /// The summary model the summaries step shows and would pull: the one chosen there, else the one that is ready, else a smaller one
+    /// when this Mac has too little memory, else the setting's.
+    var summaryModelName: String {
+        if let summaryModelChoice { return summaryModelChoice }
+        if summaries == .ready, let summaryModelFound { return summaryModelFound.name }
+        if case .lowMemory(let recommended) = summaries { return recommended.name }
+        return UserDefaults.standard.string(forKey: "ollamaModel") ?? ""
+    }
+
+    /// Step 7: the lamps, the speech model's state and the one note.
+    var readyState: ReadyState {
+        let chosen = UserDefaults.standard.string(forKey: "whisperModel") ?? ""
+        let running = download?.model == chosen ? download : nil
+        return ReadyState(microphone: Grant(recordFacts.microphone), callAudio: Grant(callAudio: recordFacts.callAudio),
+                          model: .init(onDisk: !isMissing(chosen), downloading: running != nil, failed: running?.failure != nil),
+                          summaries: .init(there: summaryModelThere, coming: summaryModelComing != nil))
+    }
+
+    /// The model summaries use once onboarding has ended (`endOnboarding`) is on this Mac.
+    private var summaryModelThere: Bool {
+        var used = UserDefaults.standard.string(forKey: "ollamaModel") ?? ""
+        if summaryModelChoice == nil, let summaryModelFound {
+            used = SummaryModel.setting(to: summaryModelFound.name, from: summaryModelFound.setting, now: used)
+        }
+        return SummaryModel.isThere(used, found: summaryModelFound?.name, pulled: summaryDownload == .done ? SummaryPull.shared.name : nil)
+    }
+
+    /// Step 7 opens, or Settings names another summary model beside it: Ollama is asked, unless the model is known to be there.
+    func checkSummaryModel() {
+        guard Snapshot.voice == nil, !summaryModelThere else { return }
+        Task { await checkSummaries() }
+    }
+
+    /// What the bar's keys are made of.
+    var onboardingState: Onboarding.State {
+        let choice = speechModelChoice
+        return Onboarding.State(languages: spokenLanguages, modelOnDisk: !isMissing(choice.chosen.name),
+                                modelDownloading: download?.model == choice.chosen.name, chosenModel: choice.chosen,
+                                chosenModelFits: choice.chosenFits, recording: recordingStep, summaries: summaries,
+                                summaryModel: summaryModelName,
+                                summaryModelFits: !summaryModelName.isEmpty && SummaryModel.named(summaryModelName).map { model in
+                                    if case .doesNotFit = model.fit(on: thisMac) { false } else { true }
+                                } ?? true)
+    }
+
+    /// The step's keys, as the bar draws them.
+    var onboardingKeys: [Onboarding.BarKey] { onboarding.map { Onboarding.keys($0.step, onboardingState) } ?? [] }
+
+    /// A bar key's act, where the step's own file does not do it (`OnboardingWindow.press`, which then calls `follow`).
+    func act(_ key: Onboarding.Key) {
+        guard let run = onboarding else { return }
+        switch key {
+        case .getStarted: break
+        // What the step shows chosen is what the app uses.
+        case .continue:
+            if run.step == .model { saveSpeechModel() }
+            if run.step == .summaries, summaries == .ready { saveSummaryModel() }
+        case .notNow:
+            if run.step == .recording { recordingNotNow = true }
+            // A model chosen or typed there is not taken: summaries go on with the setting's, or the one this Mac should have.
+            if run.step == .summaries, summaryModelChoice != nil {
+                (summaryModelChoice, summaryModelFound) = (nil, nil)
+                Task { await checkSummaries() }
+            }
+        case .allow: Task { await askPermissions() }
+        // Step 5's own keys: `SummariesStep.press` pulls.
+        case .tryAgain, .downloadSummaryModel: break
+        case .getOllama: NSWorkspace.shared.open(URL(string: "https://ollama.com/download")!)
+        case .openOllama: openOllama()
+        case .addProject: addProject()
+        case .downloadModel:
+            saveSpeechModel()
+            fetchModel(speechModelChoice.chosen.name)
+        }
+    }
+
+    /// The step's poll then sees Ollama answer (`pollOllama`).
+    private func openOllama() {
+        switch OllamaStart(app: Engine.ollamaApp, tool: Engine.ollamaTool) {
+        case .app(let app): if !NSWorkspace.shared.open(app) { error = .ollamaStopped(app: true) }
+        case .serve(let tool):
+            guard ollamaServer?.isRunning != true else { return }
+            do {
+                ollamaServer = try OllamaStart.serve(tool) {
+                    // It ends at once when it cannot start, or when Ollama already runs, which the check tells apart.
+                    Task { @MainActor in
+                        await self.checkSummaries()
+                        if self.onboarding?.step == .summaries, self.summaries.waitsForOllama { self.error = .ollamaStopped(app: false) }
+                    }
+                }
+            } catch { self.error = .ollamaStopped(app: false) }
+        case .missing: error = .ollamaMissing
+        }
+    }
+
+    /// Where a key leads once its act is done (`Onboarding.Key.lead`).
+    func follow(_ key: Onboarding.Key) {
+        switch key.lead {
+        case .next: nextOnboardingStep()
+        case .end: endOnboarding()
+        case .stays: break
+        }
+    }
+
+    /// Step 2's language keys: saved at once; the language setting is the first, and the model follows unless picked by hand. From Get
+    /// Model… only the list: the start and file pages beside it choose the language and the model they use.
+    func setSpokenLanguages(_ languages: SpokenLanguages) {
+        spokenLanguages = languages
+        guard Snapshot.voice == nil else { return }
+        let beside = onboarding?.beside == true
+        languages.save(.standard, languageToo: !beside)
+        if !beside { saveSpeechModel() }
+    }
+
+    private func saveSpeechModel() {
+        guard Snapshot.voice == nil else { return }
+        let saved = UserDefaults.standard.string(forKey: "whisperModel") ?? ""
+        UserDefaults.standard.set(speechModelChoice.setting(saved: saved, installed: Set(installedModels)), forKey: "whisperModel")
+    }
+
+    /// The model step 5 found ready is what summaries use from now on, unless Settings chose another meanwhile; one chosen on the step
+    /// always is.
+    private func saveSummaryModel() {
+        guard Snapshot.voice == nil, let summaryModelFound else { return }
+        let now = UserDefaults.standard.string(forKey: "ollamaModel") ?? ""
+        UserDefaults.standard.set(summaryModelChoice != nil ? summaryModelFound.name
+                                      : SummaryModel.setting(to: summaryModelFound.name, from: summaryModelFound.setting, now: now), forKey: "ollamaModel")
+    }
+
+    /// A model row picked by hand: it stays chosen whatever the languages say.
+    func chooseSpeechModel(_ name: String) {
+        speechModelByHand = name
+        if Snapshot.voice == nil { UserDefaults.standard.set(name, forKey: "whisperModel") }
+    }
+
+    /// Asks the local Ollama for its models: what the summaries step shows, if it shows (decision 5).
+    func checkSummaries() async {
+        let tags = await Engine.ollamaTags()
+        // Ollama deletes unfinished downloads as it starts, so what it had of one counts no more.
+        if tags == nil, SummaryPull.shared.forget(in: self) { refreshModels() }
+        let setting = UserDefaults.standard.string(forKey: "ollamaModel") ?? ""
+        // On step 7 the setting counts: step 5's Continue has saved the choice, or its pull will.
+        let chosen = onboarding?.step == .ready ? nil : summaryModelChoice
+        summaryModelFound = tags.flatMap { SummaryModel.found(chosen: chosen, saved: setting, on: thisMac, tags: $0) }.map { ($0, setting) }
+        let pulled = summaryDownload == .done && SummaryPull.shared.name == chosen ?? setting
+        summaries = SummariesState(ollamaInstalled: Engine.ollamaApp != nil || Engine.ollamaTool != nil, ollamaAnswers: tags != nil,
+                                   hasModel: summaryModelFound != nil || pulled, download: summaryDownload, on: thisMac)
+        // Summaries go or come back only before the user reaches them; the dots recount.
+        if let run = onboarding {
+            let steps = Onboarding.steps(run.steps, on: run.step, summariesReady: summaries == .ready)
+            if steps != run.steps { onboarding?.steps = steps }
+        }
+    }
+
+    /// Step 5 asks Ollama every 2 s while it shows no Ollama or Ollama not running, and stops once Ollama answers (decision 5). The
+    /// window runs it as a task of the step and of the waiting, so it starts again when `recheckOllama` or a pull that failed finds
+    /// Ollama gone.
+    func pollOllama() async {
+        guard Snapshot.voice == nil else { return }
+        while onboarding?.step == .summaries, summaries.waitsForOllama, (try? await Task.sleep(for: .seconds(2))) != nil { await checkSummaries() }
+    }
+
+    /// Asks Ollama again where its answer may have changed: step 5 opens, its window becomes key, or Ollama's app starts or quits.
+    /// Not during a pull, which hears by itself that Ollama is gone.
+    func recheckOllama() async {
+        guard Snapshot.voice == nil, onboarding?.step == .summaries else { return }
+        if case .running = summaryDownload { return }
+        await checkSummaries()
+    }
+
+    /// The onboarding window became key: back from Finder, System Settings or an AI app, what the steps show is read again. The
+    /// grants also on the app becoming active (`watchRecordFacts`).
+    func onboardingWindowBecameKey() {
+        guard Snapshot.voice == nil else { return }
+        folderCheck += 1
+        // The free disk too: steps 2 and 5 say how much to free.
+        refreshModels()
+        refreshRecordFacts()
+        Task { await recheckOllama() }
+        Task { await ConnectApps.shared.refresh() }
+    }
+
+    /// Allow (decision 15): the microphone, then call audio, each prompt once macOS has answered the one before; a blocked
+    /// microphone asks call audio only. Each answer is read as it comes, so its card shows it (and VoiceOver says it) while the next
+    /// prompt is up. Not Now, or the end, while a prompt is up: that one is macOS's to close, and none follows it.
     func askPermissions() async {
-        let microphone = await AVCaptureDevice.requestAccess(for: .audio)
-        await ComputerAudio.ask()
-        permissions = (microphone, ComputerAudio.allowed)
+        guard !askingPermissions else { return }
+        askingPermissions = true
+        defer { askingPermissions = false }
+        for source in [RecordingStepState.Source.microphone, .callAudio] {
+            guard onboarding?.step == .recording else { return }
+            guard RecordingStepState(recordFacts, notNow: recordingNotNow).asks(source) else { continue }
+            switch source {
+            case .microphone: _ = await AVCaptureDevice.requestAccess(for: .audio)
+            case .callAudio: await ComputerAudio.ask()
+            }
+            refreshRecordFacts()
+        }
     }
 
     /// The next step, or the end after the last.
     func nextOnboardingStep() {
-        guard let step = onboarding else { return }
-        if let next = Onboarding.next(after: step, in: onboardingSteps) { onboarding = next } else { endOnboarding() }
+        guard let run = onboarding else { return }
+        if let next = Onboarding.next(after: run.step, in: run.steps) { onboarding?.step = next } else { endOnboarding() }
     }
 
-    /// Escape, a click outside, Done: the rest is done later from Settings (S44-D6). A step's key shows the next one after this.
+    /// Get Started, Escape and the close light where allowed, the model step alone's Download: the rest is done later from
+    /// Settings (S44-D6). The window closes and the main window shows; a download that keeps going is not touched.
     func endOnboarding() {
+        guard let run = onboarding else { return }
+        // Summaries' step left out, or left with Not Now, because this Mac's usual model is in Ollama and the setting's is not.
+        if !run.modelOnly, summaries == .ready, summaryModelChoice == nil { saveSummaryModel() }
         onboarding = nil
+        (recordingNotNow, summaryModelChoice) = (false, nil)
         if Snapshot.voice == nil { Onboarding.finish(.standard) }
+    }
+
+    /// File › Get Model… and the file page's (owner, 2026-12-15): the model step alone, beside the main window. It opens on the model
+    /// the settings name, or the one the open file needs, with the language set there among the spoken ones. Open already, it comes to
+    /// the front.
+    func getModel() {
+        guard onboarding == nil || onboarding?.beside == true else { return OnboardingWindow.bringForward() }
+        let defaults = UserDefaults.standard, language = defaults.string(forKey: "language") ?? "auto"
+        spokenLanguages = .load(defaults).adding(language)
+        speechModelByHand = SpeechModelChoice.needed(saved: defaults.string(forKey: "whisperModel") ?? "", languages: spokenLanguages,
+                                                     fileLanguage: file == nil ? nil : language, mac: thisMac, installed: Set(installedModels))
+        if onboarding == nil { onboarding = OnboardingRun(steps: [.model], step: .model) } else { OnboardingWindow.bringForward() }
     }
 
     /// The start page's settings dialog shows; on the model so snapshot mode and the menu can open it.
     var editingSettings = false
+    /// The context dialog over a recording shows.
+    var editingContext = false
     /// Snapshot mode's galleries over the whole window (Snapshot.swift): the parts, and the controls in every state.
     var showingPaper = false
     var showingStates = false
@@ -759,8 +1339,14 @@ final class AppModel {
                 (recordingURL, recordingStarted) = (Snapshot.audio, .now)
                 return
             }
+            // The gate (S58) turned Record off with a reason on the start page; a way in that is not drawn off yet stops here too.
+            refreshRecordFacts()
+            // A gone project folder goes on to `projectGone()`, which says so and offers to find it.
+            guard recordGate.recordOn || ProjectStore.shared.unavailable else { return }
             // The first computer-audio start waits for the permission prompt; a second click must not start another recording.
             guard !startingRecording, !projectGone() else { return }
+            // The microphone test records too, and would stop this recording when its 5 seconds end (File › Record over its dialog).
+            guard MicrophoneCheck.shared.status.isEmpty else { return }
             let computerAudio = UserDefaults.standard.bool(forKey: CallAudio.key)
             guard !computerAudio || !ComputerAudio.refused else {
                 self.error = .callAudioRefused
@@ -781,8 +1367,12 @@ final class AppModel {
                 defer { wait?.cancel(); waitingForPermission = false }
                 recordingURL = try await mic.record(computerAudio: computerAudio)
                 recordingComputerAudio = computerAudio
-                recordingStarted = .now
+                let started = Date.now
+                recordingStarted = started
+                probeSilence(from: started)
                 refreshLibrary()
+                // The big changes of state are said: the screen changes where VoiceOver may not be.
+                AccessibilityNotification.Announcement("Recording").post()
             } catch {
                 mic.close()
                 self.error = Failure.of(error, problem: "Could not start recording")
@@ -796,11 +1386,17 @@ final class AppModel {
                 try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
                 justStopped = false
             }
-            recordingStarted = nil
+            let recorded = recordingURL
+            (recordingStarted, recordingURL) = (nil, nil)
+            refreshRecordFacts()
+            AccessibilityNotification.Announcement("Recording stopped").post()
             if let problem { error = problem }
             // The file-ready screen follows, so the settings can still change before Transcribe.
-            if let recordingURL {
-                open(recordingURL)
+            if let recorded {
+                // The context typed before and while recording goes with it to the file-ready screen.
+                let typed = context
+                open(recorded)
+                context = typed
                 fileComesIn = true
             }
         }
@@ -823,32 +1419,43 @@ final class AppModel {
     }
 
     func transcribe() async {
+        // First: a title being typed names the file when it is saved.
+        InPlaceField.endEditing()
         guard let file, !busy, !justStopped, !projectGone() else { return }
         commitNames()
-        InPlaceField.endEditing()
         // The board's `transcribe`: playback stops and goes back to 0:00, so Cancel lifts the arm.
         stop()
         seek(to: 0)
         let defaults = UserDefaults.standard
         let language = defaults.string(forKey: "language") ?? "sv"
         let model = defaults.string(forKey: "whisperModel") ?? ""
+        let context = context.trimmingCharacters(in: .whitespacesAndNewlines)
         let heard = noSpeech
-        // The summary being written is of the turns this run replaces.
-        if summarizingURL == markdownURL { (summaryRun, summarizingURL) = (summaryRun + 1, nil) }
+        endFixSearch()
         runs += 1
         let id = runs
         fileComesIn = false
+        // The files follow the title given before when the run ends, also one given to a file from elsewhere or in a run the app quit in.
+        if titled, let markdownURL { renameWaiting.insert(markdownURL) }
         busy = true
+        // The summary being written is of the turns this run replaces. Once busy: a title that waited for it now waits for the run.
+        if summarizingURL == markdownURL { (summaryRun, summarizingURL) = (summaryRun + 1, nil) }
         transcribing = true
         preparing = false
         noSpeech = false
         phase = .starting
-        defer { busy = false; transcribing = false; phase = nil; run = nil; refreshLibrary() }
-        let run = Task { await transcribe(file, language: language, model: model, defaults: defaults, run: id) }
+        defer {
+            busy = false; transcribing = false; phase = nil; run = nil; refreshLibrary()
+            if let language = fixesDue { fixesDue = nil; suggestFixes(language: language) }
+        }
+        let run = Task { await transcribe(file, language: language, model: model, context: context, defaults: defaults, run: id) }
         self.run = run
         // Cancelled before it saved: the file as it was, ready to transcribe.
         let finished = await run.value
-        if !finished { (noSpeech, fileComesIn) = (heard, turns.isEmpty) }
+        if !finished {
+            (noSpeech, fileComesIn) = (heard, turns.isEmpty)
+            AccessibilityNotification.Announcement("Transcription stopped").post()
+        }
     }
 
     /// Stops whisper and the diarizer. Nothing is saved.
@@ -856,12 +1463,11 @@ final class AppModel {
         run?.cancel()
     }
 
-    private func transcribe(_ file: URL, language: String, model: String, defaults: UserDefaults, run id: Int) async -> Bool {
+    private func transcribe(_ file: URL, language: String, model: String, context: String, defaults: UserDefaults, run id: Int) async -> Bool {
         do {
-            let (found, heard) = try await Engine.transcribe(
-                file: file, language: language, model: model, speakers: speakerCount == 0 ? nil : speakerCount,
-                vocabulary: Vocabulary.terms(from: defaults.string(forKey: "vocabulary") ?? ""),
-                progress: { phase in Task { @MainActor in if self.transcribing, self.runs == id { self.phase = phase } } })
+            let (found, heard) = try await Self.hear(
+                file, language, model, speakerCount == 0 ? nil : speakerCount, ProjectStore.shared.vocabularyTerms, context,
+                { phase in Task { @MainActor in if self.transcribing, self.runs == id { self.phase = phase } } })
             guard !Task.isCancelled else { return false }
             // Transcribe Again that hears nothing keeps the transcript it would have replaced.
             if found.isEmpty && !turns.isEmpty {
@@ -870,13 +1476,18 @@ final class AppModel {
             }
             // A first transcript arrives; Transcribe Again replaces one in place (SPEC.md "Motion").
             let first = turns.isEmpty
+            // Its field goes with the file's page: what was typed so far is the title.
+            InPlaceField.endEditing()
             turns = found
             self.language = heard
             noSpeech = turns.isEmpty
             names = [:]
             summary = ""
             summaryError = nil
+            (self.context, savedContext) = (context, context)
             save()
+            fixesDue = heard
+            AccessibilityNotification.Announcement("Transcript ready").post()
             if first, !turns.isEmpty {
                 arrived = true
                 arrival = Task {
@@ -892,6 +1503,58 @@ final class AppModel {
         return true
     }
 
+    /// A run's words and speakers: file, language, model, speakers, vocabulary, context, progress. Self-tests put their own here.
+    static var hear: (URL, String, String, Int?, [String], String, @escaping @Sendable (RunPhase) -> Void) async throws
+        -> (turns: [Turn], language: String) = Engine.transcribe(file:language:model:speakers:vocabulary:context:progress:)
+
+    /// Asks the local model for suggested fixes to the open transcript's vocabulary and context terms, after its run, while the
+    /// owner reads. Nothing without a vocabulary or context, nor while a run is busy; a missing or failing model leaves a note.
+    private func suggestFixes(language: String) {
+        guard let url = markdownURL, !busy else { return }
+        let terms = ProjectStore.shared.vocabularyTerms, context = savedContext
+        guard !turns.isEmpty, !terms.isEmpty || !context.isEmpty else { return fixes[url] = nil }
+        fixRuns += 1
+        let id = fixRuns, texts = turns.map(\.text)
+        fixes[url] = .finding(id)
+        fixSearch = Task {
+            let result: Fixes
+            do {
+                result = .found(try await Self.suggest(texts, terms, context, language))
+            } catch {
+                result = .skipped(Failure.of(error, problem: "The local model did not answer"))
+            }
+            guard !Task.isCancelled else { return }
+            // By its search, not its URL: a new title may have moved it.
+            guard let url = fixes.first(where: { if case .finding(id) = $0.value { true } else { false } })?.key else { return }
+            fixes[url] = result
+        }
+    }
+
+    /// Stops the search under way; its transcript gets no suggested fixes.
+    private func endFixSearch() {
+        fixSearch?.cancel()
+        fixSearch = nil
+        fixesDue = nil
+        fixes = fixes.filter { if case .finding = $0.value { false } else { true } }
+    }
+
+    /// The suggested fixes' search. Snapshots and self-tests put their own here.
+    static var suggest: ([String], [String], String, String) async throws -> [SuggestedFix] = {
+        try await Engine.suggestFixes($0, terms: $1, context: $2, language: $3, model: UserDefaults.standard.string(forKey: "ollamaModel") ?? "")
+    }
+
+    /// Writes the accepted fixes into the open transcript, as edits: Edit > Undo takes them all back in one step. The others are
+    /// rejected; the sheet closes.
+    func acceptFixes(_ accepted: [SuggestedFix], undoManager: UndoManager?) {
+        reviewingFixes = false
+        guard let url = markdownURL else { return }
+        fixes[url] = nil
+        guard !accepted.isEmpty else { return }
+        let before = turns.map(\.text)
+        setTexts(SuggestedFixes.apply(accepted, to: before), from: before,
+                 action: accepted.count == 1 ? "Accept Suggested Fix" : "Accept Suggested Fixes", offer: offer, undoManager: undoManager)
+    }
+
     /// Saves the summary into the transcript it started from, also when another one is open by then (#62).
     func summarize() async {
         guard !turns.isEmpty, !busy, summarizingURL == nil, let url = markdownURL else { return }
@@ -904,7 +1567,8 @@ final class AppModel {
         AccessibilityNotification.Announcement("Summarizing").post()
         do {
             let prompt = Transcript.summaryPrompt(
-                transcript: Transcript.plain(namedTurns), language: Language.english(language))
+                transcript: Transcript.plain(namedTurns), language: Language.english(language),
+                terms: ProjectStore.shared.vocabularyTerms, context: savedContext)
             let written = try await Self.chat(prompt, UserDefaults.standard.string(forKey: "ollamaModel") ?? "")
             guard summaryRun == id else { return }
             if markdownURL == url {
@@ -916,7 +1580,7 @@ final class AppModel {
             AccessibilityNotification.Announcement("Summary written").post()
         } catch {
             guard summaryRun == id else { return }
-            let failure = Failure.of(error, problem: "Could not write the summary")
+            let failure = Failure.of(sayingDownload(error), problem: "Could not write the summary")
             // In the summary's place when it is open; otherwise an alert, or nobody would know.
             if markdownURL == url { summaryError = failure } else { self.error = failure }
             // The alert this replaces was announced; the inline state must be too.
@@ -926,6 +1590,20 @@ final class AppModel {
 
     /// The local model. The summary self-test puts its own here, so it runs with no model and answers when told.
     static var chat: (String, String) async throws -> String = { try await Engine.chat(prompt: $0, model: $1) }
+
+    /// The model step 5's pull still brings, when it is the one summaries will use: not once the setting names another meanwhile.
+    var summaryModelComing: (name: String, done: Double)? {
+        guard case .running(let done) = summaryDownload, let name = SummaryPull.shared.name, SummaryPull.shared.setting == name else { return nil }
+        return (name, done)
+    }
+
+    /// The summary model is missing because step 5's pull still brings it: that is what to say, not how to get it by hand.
+    private func sayingDownload(_ error: Error) -> Error {
+        guard let name = summaryModelComing?.name, let failure = error as? Failure,
+              failure.failureReason == Failure.summaryModelMissing(UserDefaults.standard.string(forKey: "ollamaModel") ?? "").failureReason
+        else { return error }
+        return Failure.summaryModelDownloading(name)
+    }
 
     /// A summary for a transcript that is no longer open: into its file as it is now, and its note. A file gone meanwhile stays gone.
     private func saveSummary(_ summary: String, into url: URL) throws {
@@ -949,7 +1627,8 @@ final class AppModel {
     func markdown() -> String {
         Transcript.markdown(
             title: title.isEmpty ? "Transcript" : title, language: Language.english(language) ?? "Detected automatically",
-            recording: file?.path, notesCopy: notesCopy, turns: namedTurns, summary: summary, people: people)
+            recording: file?.path, notesCopy: notesCopy, context: savedContext, turns: namedTurns, summary: summary, people: people,
+            anonymized: madeByAnonymize)
     }
 
     /// The open transcript as it is saved, with the speakers' names.
@@ -964,9 +1643,11 @@ final class AppModel {
     var knownPeople: [Person] { Anonymizer.known(in: saved) }
 
     /// Keeps the `known` people's forms and labels.
-    func findPeople(known: [Person]) async throws -> [Person] {
-        try await Engine.detectPeople(in: detectionText, known: known,
-                                      model: UserDefaults.standard.string(forKey: "ollamaModel") ?? "")
+    func findPeople(known: [Person], progress: @escaping @MainActor (Anonymizer.Progress) -> Void) async throws -> [Person] {
+        do {
+            return try await Engine.detectPeople(in: detectionText, known: known,
+                                                 model: UserDefaults.standard.string(forKey: "ollamaModel") ?? "", progress: progress)
+        } catch { throw sayingDownload(error) }
     }
 
     /// A shareable copy of the open transcript, in memory only: every included person's forms replaced by their label,
@@ -980,6 +1661,7 @@ final class AppModel {
     /// Again, it overwrites that copy, never another transcript's. False when the copy is not in the library: `error` says why,
     /// and the mapping is as before unless `error` says that it is saved.
     func write(_ copy: AnonymizedCopy) -> Bool {
+        savedCopy = nil
         let name = copy.original.deletingPathExtension().lastPathComponent
         guard markdownURL == copy.original, !turns.isEmpty else {
             error = Failure("The transcript is no longer open", fix: "Nothing was saved. Open “\(name)” and anonymize it again.")
@@ -1032,11 +1714,14 @@ final class AppModel {
         // The note last: the notes folder never has a copy that the library does not have.
         var noted = shared
         noted.notesCopy = oldNote
-        let note = checked(copyToNotes(noted, anonymized: true, date: date, duration: nil)?.name ?? oldNote)
+        let written = copyToNotes(noted, anonymized: true, date: date, duration: nil)
+        let note = checked(written?.name ?? oldNote)
         if let oldNote, note == nil {
             let lost = "The copy no longer names its old note “\(oldNote)”, whose name was not checked. Find that file and move it to the Trash."
             error = Failure(error?.failureReason ?? "The old note was not moved", fix: [error?.recoverySuggestion, lost].compactMap(\.self).joined(separator: " "))
         }
+        // Only a note this save wrote: an old one left in a folder now off, or after a failed write, is not where the copy went.
+        defer { savedCopy = SavedCopy(id: id, note: Self.notesCopyURL(checked(written?.name)).flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }) }
         guard note != shared.notesCopy else { return true }
         shared.notesCopy = note
         do {
@@ -1049,6 +1734,10 @@ final class AppModel {
         }
         return true
     }
+
+    /// Where the last `write` put the copy: its library item, and the note it wrote (the sheet's saved state).
+    struct SavedCopy { let id: String; let note: URL? }
+    var savedCopy: SavedCopy?
 
     func exportPanel() {
         guard !turns.isEmpty else { return }
@@ -1069,6 +1758,8 @@ final class AppModel {
     var follow = Follow()
     var duration: Double?
     private var player: AVPlayer?
+    /// Counts the files opened: a renamed file is still the same one, so its disc stays as it is.
+    private(set) var opened = 0
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
 
@@ -1077,9 +1768,18 @@ final class AppModel {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         (timeObserver, endObserver) = (nil, nil)
         currentTime = 0
+        opened += 1
         follow = Follow()
         duration = file.flatMap(Self.duration(of:))
-        player = file.map { AVPlayer(url: $0) }
+        let item = file.map { AVPlayerItem(url: $0) }
+        player = item.map { AVPlayer(playerItem: $0) }
+        if let item {
+            // A local file's tracks load in milliseconds, so the mix is in place before a first Play.
+            Task { [weak self] in
+                let mix = await PlaybackMix.audioMix(for: item.asset)
+                if self?.player?.currentItem === item { item.audioMix = mix }
+            }
+        }
         timeObserver = player?.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.2, preferredTimescale: 600), queue: .main
         ) { [weak self] time in
@@ -1206,13 +1906,13 @@ extension AppModel {
     }
 
     func setNotes(of id: UUID, _ change: (inout Project.Notes) -> Void) {
-        guard var notes = ProjectStore.shared.projects.list.first(where: { $0.id == id })?.notes else { return }
+        guard var notes = ProjectStore.shared.project(id)?.notes else { return }
         change(&notes)
-        ProjectStore.shared.change { $0.setNotes(id, to: notes) }
+        do { try ProjectStore.shared.change { try $0.setNotes(id, to: notes) } } catch { self.error = .projectProblem(error) }
     }
 
     /// A recording or a transcription goes on into the folder it started in: the switch waits for it.
-    var canSwitchProject: Bool { recordingStarted == nil && !busy && !waitingForPermission }
+    var canSwitchProject: Bool { recordingStarted == nil && !startingRecording && !busy && !waitingForPermission }
 
     func switchProject(to id: UUID) {
         guard canSwitchProject, id != ProjectStore.shared.current.id else { return }
@@ -1232,26 +1932,41 @@ extension AppModel {
     }
 
     /// A new title names the files too (S56-G9): "2026-12-12 Kickoff". The recording in the library and the anonymized copy
-    /// follow; a recording from elsewhere stays where it is.
+    /// follow; a recording from elsewhere stays where it is. Without a transcript yet, the title is kept with the recording.
     func saveTitle() {
         save()
-        guard let old = markdownURL, !isAnonymized, old.deletingLastPathComponent().standardizedFileURL == Self.folder.standardizedFileURL,
+        guard let old = markdownURL, !isAnonymized, Self.inLibrary(old),
               recordingURL == nil || recordingURL != file,
               // The boards' made-up library keeps its names from one shot to the next.
               ProcessInfo.processInfo.environment["APP_SNAPSHOT"] == nil else { return }
+        let own = file.flatMap { file in
+            Self.inLibrary(file) && file.deletingPathExtension().lastPathComponent == baseName ? file : nil
+        }
+        if turns.isEmpty {
+            titled = true
+            guard !busy else {
+                if let own { RecordingTitle.write(title, to: own) }
+                renameWaiting.insert(old)
+                return refreshLibrary()
+            }
+            // A file from elsewhere is never touched: its transcript gets the title.
+            guard let own, let named = nameRecording(own, title) else { return }
+            (file, markdownURL) = (named, transcriptURL(for: named))
+            selection = baseName
+            return
+        }
         // A summary or a run saves into the file it started with: the files keep their names until it ends.
-        guard summarizingURL != old, !busy else { renameWaiting = old; return }
-        renameWaiting = nil
+        guard summarizingURL != old, !busy else { renameWaiting.insert(old); return }
+        // The transcript has the title now, once it is on disk.
+        defer { if own != nil, let file, let markdownURL, FileManager.default.fileExists(atPath: markdownURL.path) { RecordingTitle.remove(from: file) } }
+        renameWaiting.remove(old)
         let base = baseName
         let copyID = library.first { $0.id == base }?.copyID
         let taken = Set(library.map(\.id)).subtracting([base, copyID].compactMap(\.self))
         let new = FileNames.base(date: itemDate, title: title, taken: taken)
         guard new != base else { return }
         var moves = [(old, Self.folder.appending(path: new + ".md"))]
-        if let file, file.deletingLastPathComponent().standardizedFileURL == Self.folder.standardizedFileURL,
-           file.deletingPathExtension().lastPathComponent == base {
-            moves.append((file, Self.folder.appending(path: new + "." + file.pathExtension)))
-        }
+        if let own { moves.append((own, Self.folder.appending(path: new + "." + own.pathExtension))) }
         let newCopy = Self.anonymizedBase(new, people: people) + Self.anonymizedSuffix
         if let copyID, let copy = library.first(where: { $0.id == copyID })?.markdown,
            !taken.contains(where: { $0.caseInsensitiveCompare(newCopy) == .orderedSame }) {
@@ -1265,18 +1980,49 @@ extension AppModel {
         }
         if let audio = moves.first(where: { $0.0 == file })?.1 { file = audio }
         markdownURL = moves[0].1
+        if let found = fixes.removeValue(forKey: moves[0].0) { fixes[moves[0].1] = found }
+        // The new names' item, or the save would date the transcript and its note today.
+        refreshLibrary()
         // The transcript names its recording by path.
         save()
     }
 
+    /// Names a recording in the library that has no transcript, and keeps the title with it. Its new place; nil when it is gone.
+    private func nameRecording(_ audio: URL, _ title: String) -> URL? {
+        let base = audio.deletingPathExtension().lastPathComponent
+        defer { refreshLibrary() }
+        guard FileManager.default.fileExists(atPath: audio.path) else {
+            self.error = Failure("Could not rename “\(title)”", fix: "Its audio file is no longer in the library folder. Look for it in Finder.")
+            return nil
+        }
+        RecordingTitle.write(title, to: audio)
+        let date = (try? audio.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .now
+        let new = FileNames.base(date: date, title: title, taken: Set(library.map(\.id)).subtracting([base]))
+        guard new != base else { return audio }
+        let to = audio.deletingLastPathComponent().appending(path: new + "." + audio.pathExtension)
+        let waits = Self.same(waitingSample, audio)
+        do {
+            try Self.move([(audio, to)])
+        } catch {
+            self.error = Failure("Could not rename the file of “\(title)”", fix: "\(error.localizedDescription) The title is saved; the file keeps its name.")
+            return audio
+        }
+        RecordingTitle.write(title, to: to)
+        if waits { waitingSample = to }
+        return to
+    }
+
     private func renameIfWaiting() {
-        guard let waiting = renameWaiting, !busy, summarizingURL == nil else { return }
-        renameWaiting = nil
-        if waiting == markdownURL { saveTitle() }
+        guard let open = markdownURL, renameWaiting.contains(open), !busy, summarizingURL != open else { return }
+        renameWaiting.remove(open)
+        // A title half typed when the run ends or is cancelled: its field decides, as an empty one keeps the old.
+        InPlaceField.endEditing()
+        saveTitle()
     }
 
     /// Moves a recording's files to another project's folder, under names that are free there (S56-G5).
     func move(_ item: LibraryItem, to id: UUID) {
+        let item = settled(item)
         let store = ProjectStore.shared
         guard let target = store.projects.list.first(where: { $0.id == id }), id != store.current.id,
               recordingURL == nil || item.audio != recordingURL, !(busy && item.id == selection),
@@ -1359,8 +2105,11 @@ extension AppModel {
         let named = item.markdown.flatMap { try? String(contentsOf: $0, encoding: .utf8) }.flatMap { Transcript.parse(markdown: $0).recording }
         let follows = named.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() } == item.audio?.resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let given = item.audio.flatMap(RecordingTitle.read)
         try move(moves)
         let audio = moves.first { $0.0 == item.audio }?.1
+        // Kept for the file's name, which may have a number now.
+        if let given, let audio { RecordingTitle.write(given, to: audio) }
         for (from, markdown) in moves where markdown.pathExtension == "md" {
             guard let text = try? String(contentsOf: markdown, encoding: .utf8) else { continue }
             var saved = Transcript.parse(markdown: text)
@@ -1386,6 +2135,12 @@ extension AppModel {
             for (from, to) in done.reversed() { try? moveOne(to, from) }
             throw error
         }
+        // A transcript's fixes not reviewed yet follow it to its new name or project.
+        guard let file = pendingFixesFile else { return }
+        var store = PendingFixes.read(file)
+        let before = store
+        for (from, to) in moves where to.pathExtension == "md" { store.move(fixesKey(from), to: fixesKey(to)) }
+        if store != before { try? store.write(to: file) }
     }
 
     /// `moveItem` refuses a name that differs only in case on a disk that ignores case; `rename` would replace another file on one that does not.

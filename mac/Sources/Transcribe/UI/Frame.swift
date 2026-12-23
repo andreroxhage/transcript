@@ -65,7 +65,7 @@ struct SidebarFoot<Content: View>: View {
 
     var body: some View {
         VStack(spacing: 0) { content }
-            .buttonStyle(FootFace())
+            .buttonStyle(KeyStyle(face: FootFace()))
             .padding(EdgeInsets(top: 4, leading: 8, bottom: 3, trailing: 8))
             .frame(height: FrameSize.keyRow, alignment: .top)
             .background { ZStack { PlateEdge(shades: Instrument.footShade); PlateGrip() } }
@@ -91,23 +91,27 @@ extension EnvironmentValues {
 }
 
 private struct FootFace: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { FootLook(label: configuration.label) }
+    func makeBody(configuration: Configuration) -> some View { FootLook(label: configuration.label, pressed: configuration.isPressed) }
 }
 
 private struct FootLook<Label: View>: View {
     let label: Label
+    let pressed: Bool
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.keyFocused) private var focused
     @Environment(\.forcedState) private var forced
     @State private var hovering = false
 
     var body: some View {
-        let lit = enabled && (hovering || forced == .hover)
+        let down = enabled && (pressed || forced == .pressed)
+        let lit = enabled && (hovering || forced == .hover || down)
         label
             .environment(\.footLit, lit)
             .foregroundStyle(lit ? Instrument.ink : Instrument.ink2)
             .padding(.leading, 8)
             .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24, alignment: .leading)
-            .background { if lit { RoundedRectangle(cornerRadius: 8).fill(Instrument.hover) } } // grid: ok the board's corner
+            .background { if lit { RoundedRectangle(cornerRadius: 8, style: .circular).fill(down ? Instrument.pressTab : Instrument.hover) } } // grid: ok the board's corner
+            .outline(focused || forced == .focus, radius: 10, offset: -1) // grid: ok the board's ring
             .contentShape(Rectangle())
             .opacity(enabled ? 1 : 0.6)
             .onContinuousHover { hovering = $0 != .ended && Snapshot.followsPointer }

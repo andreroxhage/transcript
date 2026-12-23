@@ -4,7 +4,7 @@ import IOKit
 import Foundation
 import TranscribeKit
 
-/// Records a chosen input to ~/Library/Application Support/Transcript/Recordings as 48 kHz
+/// Records a chosen input to the library (`folder`) as 48 kHz
 /// 16-bit PCM in CAF: lossless, and CAF stays readable if the app stops mid-recording.
 /// The capture session runs while the microphone test is open or a recording runs.
 /// With computer audio the file is stereo instead (`ComputerAudio`); the session still feeds `level`.
@@ -14,6 +14,8 @@ final class Microphone: NSObject, AVCaptureFileOutputRecordingDelegate {
     private let output = AVCaptureAudioFileOutput()
     private var activity: NSObjectProtocol?
     private var finished: CheckedContinuation<Void, Never>?
+    /// Why the file output ended before Stop (a microphone unplugged, a full disk): Stop says so, as it does for computer audio.
+    private var lost: String?
     private var computer: ComputerAudio?
     private(set) var deviceName = Snapshot.voice == nil ? "" : sampleName
     /// From `record` until `stopRecording` is done. Not `output.isRecording`: that turns true only once the first
@@ -92,12 +94,14 @@ final class Microphone: NSObject, AVCaptureFileOutputRecordingDelegate {
     /// The drawings' loudness while recording (SPEC.md "Drawings"): the meter read each `Loudness.step`, smoothed, and read back
     /// between samples, so the waves, grille and strip need no faster meter.
     private var voice = Loudness(), call = Loudness()
+    /// The grille's own, fed each frame it draws (`grilleLoudness`).
+    private var grille = Grille.Envelope()
     private var sampled = Date.distantPast
     private var listening: Task<Void, Never>?
 
     /// Reads `levels` (dBFS: microphone, call) each `Loudness.step` until `stopListening`.
     func listen(to levels: @escaping () -> (Float?, Float?)) {
-        (voice, call) = (Loudness(), Loudness())
+        (voice, call, grille) = (Loudness(), Loudness(), Grille.Envelope())
         listening?.cancel()
         listening = Task {
             while !Task.isCancelled {
@@ -126,6 +130,15 @@ final class Microphone: NSObject, AVCaptureFileOutputRecordingDelegate {
         return (isCall ? call : voice).values(age: Date.now.timeIntervalSince(sampled), step: step, count: count)
     }
 
+    /// The grille's last second of loudness, now first, each `Grille.step` (`Grille.Envelope`): the microphone's level read at each
+    /// frame, over the room's floor, so each syllable shows at once. A feed gives its newest sample; snapshots stand as `loudness`.
+    func grilleLoudness() -> [Double] {
+        guard !Snapshot.still || Snapshot.recorded == nil || Snapshot.silent else { return loudness(call: false, step: Grille.step, count: Grille.reach) }
+        let heard = (Snapshot.feeding ? nil : level).map { max(0, Microphone.scale($0) - voice.floor) } ?? voice.newest
+        grille.add(heard, at: Date.now.timeIntervalSinceReferenceDate)
+        return grille.past
+    }
+
     /// Starts recording to `url`, or to a new dated file in the Recordings folder.
     /// With `computerAudio`: left the microphone, right what the Mac plays.
     @discardableResult
@@ -135,6 +148,7 @@ final class Microphone: NSObject, AVCaptureFileOutputRecordingDelegate {
         stamp.dateFormat = "yyyy-MM-dd HH.mm.ss"
         let url = url ?? Self.folder.appending(path: "Recording \(stamp.string(from: .now)).caf")
         isRecording = true
+        lost = nil
         if computerAudio {
             // An audio AVCaptureDevice's uniqueID is its Core Audio device UID.
             let uid = (session.inputs.first as? AVCaptureDeviceInput)?.device.uniqueID ?? ""
@@ -176,6 +190,11 @@ final class Microphone: NSObject, AVCaptureFileOutputRecordingDelegate {
                 output.stopRecording()
             }
         }
+        if problem == nil, let lost {
+            problem = Failure("Part of the recording was not saved",
+                              fix: "The file keeps what was recorded until then. Check the microphone and the free disk space. (\(lost))")
+        }
+        lost = nil
         stopListening()
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
@@ -185,7 +204,10 @@ final class Microphone: NSObject, AVCaptureFileOutputRecordingDelegate {
 
     nonisolated func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo url: URL,
                                 from connections: [AVCaptureConnection], error: Error?) {
+        // An error can come with a whole file (a size limit reached): only one that cut the file short counts.
+        let cut = error.flatMap { ($0 as NSError).userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true ? nil : $0.localizedDescription }
         Task { @MainActor in
+            if let cut { lost = cut }
             finished?.resume()
             finished = nil
         }

@@ -14,3 +14,6 @@ DerivedData/
 /mac/Resources/
 /mac/shots/
 /mac/dist/
+
+# Design critiques made on the owner's Mac
+/.impeccable/

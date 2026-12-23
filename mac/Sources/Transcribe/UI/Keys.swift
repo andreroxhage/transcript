@@ -9,6 +9,7 @@ import TranscribeKit
 ///   Toggle(isOn: $on) { KeyLabel("Speakers") }.toggleStyle(.latch())
 ///   Toggle(isOn: $on) { Typeset("Replace Alva", .body, Instrument.ink) }.toggleStyle(.check)
 ///   KeyPicker("Model", selection: $model, options: [.init("Large", 0)])
+///   Button { … } label: { Typeset("i", .group, Instrument.ink2) }.buttonStyle(.key(.mini, square: true)).opens($about).accessibilityLabel("About KB-Whisper Large")
 struct KeySize: Equatable {
     /// The cap's height, how far it goes down, and where a corner starts.
     var cap, travel, corner: CGFloat
@@ -20,16 +21,27 @@ struct KeySize: Equatable {
     /// Its words exactly as wide as Core Text sets them. Only where the error would add up into a place: the Small window's key row,
     /// whose pop-up gets what the keys leave. Elsewhere a spacer takes it, and rounded widths keep the words on the pixel where WebKit paints them.
     var exact = false
+    /// The narrowest the whole cap may be: the words centre in it.
+    var minWidth: CGFloat = 0
 
     static let regular = KeySize(cap: 36, travel: 4, corner: 18, inset: 17, gap: 8, type: .key)
     static let large = KeySize(cap: 50, travel: 6, corner: 24, inset: 26, gap: 10, type: .keyLarge)
     static let small = KeySize(cap: 28, travel: 3, corner: 14, inset: 13, gap: 8, type: .key)
     static let check = KeySize(cap: 20, travel: 3, corner: 10, inset: 0, gap: 0, type: .key)
+    /// The info key (onboarding's model step, option C of V5-info-options): square, a letter on it, its name the label.
+    static let mini = KeySize(cap: 24, travel: 3, corner: 12, inset: 0, gap: 0, type: .group)
+    /// A key of the choice of several (Kinds.swift `Choices`): the boards' 30, radius 15, 14 beside the words.
+    static let choices = KeySize(cap: 30, travel: 3, corner: 15, inset: 14, gap: 8, type: .key)
+    /// The onboarding window's main key (`V5-*`): the boards' `.key.l` is 46 high, radius 23, wall 6, where the main window's large
+    /// key is 50; 184 wide at least, so Continue and Get Started stand as wide as the longest step's key.
+    static let bar = KeySize(cap: 46, travel: 6, corner: 23, inset: 28, gap: 10, type: .keyLarge, minWidth: 184)
+    /// The bar's other keys: as high, on the regular key's wall of 4.
+    static let barPlain = KeySize(cap: 46, travel: 4, corner: 23, inset: 22, gap: 10, type: .barKey)
 
     func enlarged(_ by: CGFloat) -> KeySize {
         var type = type
         (type.size, type.line) = (type.size * by, type.line * by)
-        return KeySize(cap: cap * by, travel: travel * by, corner: corner * by, inset: inset * by, gap: gap * by, type: type, zoom: by)
+        return KeySize(cap: cap * by, travel: travel * by, corner: corner * by, inset: inset * by, gap: gap * by, type: type, zoom: by, minWidth: minWidth * by)
     }
 }
 
@@ -99,7 +111,7 @@ struct LatchStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         Button { configuration.isOn.toggle() } label: {
             HStack(spacing: face.size.gap) {
-                Lamp(on: configuration.isOn)
+                LatchLamp(on: configuration.isOn)
                 configuration.label
             }
         }
@@ -107,6 +119,14 @@ struct LatchStyle: ToggleStyle {
         // A trait, not an `accessibilityRepresentation`: with one, keyboard focus landed on a nameless copy VoiceOver could not read.
         .accessibilityAddTraits(configuration.isOn ? [.isToggle, .isSelected] : .isToggle)
     }
+}
+
+/// Greyed when disabled, so a latch that is on but not in force does not read as on.
+private struct LatchLamp: View {
+    let on: Bool
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View { Lamp(on: on).opacity(enabled ? 1 : Instrument.disabledOpacity) }
 }
 
 extension ToggleStyle where Self == LatchStyle {
@@ -215,6 +235,8 @@ struct KeyFace: ButtonStyle {
     var chosen = false
     /// Its words this far from the left edge, where a board says so (the project key's `.pj-k`, 11).
     var leading: CGFloat?
+    /// Under the pointer, the sidebar's flat wash on its face (`.lb-r`, `.lb-f`) in place of the hover face, which in light mode hardly shows.
+    var washes = false
 
     func held(_ on: Bool) -> KeyFace {
         var face = self
@@ -256,7 +278,7 @@ private struct Key: View {
         content
             .environment(\.keyLook, KeyLook(type: size.type, gap: size.gap, square: face.square,
                                             ink: enabled ? face.tone.paints.ink : Instrument.disabledInk, zoom: size.zoom, exact: size.exact))
-            .background { KeyCap(size: size, tone: face.tone, joined: face.joined, state: state) }
+            .background { KeyCap(size: size, tone: face.tone, joined: face.joined, state: state, washes: face.washes) }
             // Only the place moves, and only it is animated: the faces change at once, as on the boards.
             .animation((down ? Move.keyDown : .keyUp).animation(reduceMotion: reduceMotion)) { $0.offset(y: face.chosen ? 0 : travel(down)) } // grid: ok a key's travel
             .padding(.bottom, size.travel)
@@ -268,7 +290,8 @@ private struct Key: View {
         if face.mark {
             GlyphImage(.check, size: 14)
                 .foregroundStyle(enabled ? face.tone.paints.ink : Instrument.disabledInk)
-                .opacity(face.held ? 1 : 0)
+                // The mark punches in as the cap goes down, and back out the same way; only its scale and opacity animate.
+                .animation(Move.lamp.animation(reduceMotion: reduceMotion)) { $0.scaleEffect(face.held ? 1 : 0.6).opacity(face.held ? 1 : 0) }
                 .frame(width: size.cap, height: size.cap)
         } else if face.square {
             label.frame(width: size.cap, height: size.cap)
@@ -277,7 +300,7 @@ private struct Key: View {
             label
                 .padding(.leading, face.leading ?? (face.joined == .trailing ? outer : size.inset))
                 .padding(.trailing, face.popUp ? (face.shortens ? 32 : 36) : face.joined == .leading ? outer : size.inset)
-                .frame(maxWidth: face.fill == nil ? nil : .infinity, alignment: face.fill ?? .center)
+                .frame(minWidth: size.minWidth, maxWidth: face.fill == nil ? nil : .infinity, alignment: face.fill ?? .center)
                 .frame(height: size.cap)
                 .overlay(alignment: .trailing) {
                     if face.popUp {
@@ -324,6 +347,7 @@ struct KeyLabel: View {
     private let iconSize: CGFloat
     private let tint: Color?
     @Environment(\.keyLook) private var look
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(_ text: String, icon: Glyph? = nil, iconSize: CGFloat = 16, tint: Color? = nil) {
         (self.text, self.icon, self.iconSize, self.tint) = (text, icon, iconSize, tint)
@@ -334,7 +358,8 @@ struct KeyLabel: View {
             glyph(icon).accessibilityLabel(text)
         } else {
             HStack(spacing: look.gap) {
-                if let icon { glyph(icon).accessibilityHidden(true) }
+                // An icon changed in an animation (Copy's check) takes the old one's place, not a jump.
+                if let icon { glyph(icon).id(icon).transition(.givesWay(reduceMotion)).accessibilityHidden(true) }
                 ExactWidth(width: look.exact && !look.type.tabular ? look.type.width(of: text) : .infinity) {
                     Typeset(text, look.type, look.ink)
                         .lineLimit(1)
@@ -430,6 +455,7 @@ struct KeyCap: View {
     var state = State.rest
     /// Off where a ring takes its place.
     var rim = true
+    var washes = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -442,7 +468,9 @@ struct KeyCap: View {
                     context.clip(to: corners.path(in: box))
                     // The boards cut the face round as well, and the wall shows in the corners, under the rim.
                     context.clip(to: corners.roundPath(in: box))
-                    context.fill(Path(box), with: .style(sunk ? paints.down : state == .hover ? paints.hover : paints.face))
+                    let lit = state == .hover && !washes
+                    context.fill(Path(box), with: .style(sunk ? paints.down : lit ? paints.hover : paints.face))
+                    if washes, state == .hover { context.fill(Path(box), with: .color(Instrument.hover)) }
                     context.insets((sunk ? paints.bevelDown : paints.bevel)[scheme], in: box, corners: corners, zoom: size.zoom)
                 }
             }
@@ -479,56 +507,72 @@ nonisolated struct Ring: Shape {
     func path(in rect: CGRect) -> Path { corners.ring(in: rect, width: width) }
 }
 
-/// A lamp is three dots of the wave: small and gray when off, grown and coral when on. A speaker's in the machine is wider, grows
-/// more and is lit in their color; `name` says whether they speak now.
+/// A lamp is a hole punched in the key with an LED behind it: dark when off; on, the light strikes a touch too bright and settles
+/// with a soft glow (`LampLight`). A speaker's in the machine is a little larger and lit in their color; `name` says whether they
+/// speak now. It draws only while its light changes; at rest the timeline stands.
 struct Lamp: View {
     let on: Bool
-    var width: CGFloat = 18
+    var width: CGFloat = 8
     var color = Instrument.lamp
     var speaker = false
     var name: String?
     @Environment(\.forcedState) private var forced
     @Environment(\.frozenAt) private var frozenAt
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// When `on` last changed, while its light still moves, and the light it had then.
+    @State private var changed: Date?
+    @State private var from: LampLight?
 
     var body: some View {
-        // The color is outside the move: it changes at once.
-        (on ? color : Instrument.lampOff)
-            .mask { Dots(on: grown, speaker: speaker).animation(Move.lamp.animation(reduceMotion: reduceMotion), value: on) }
-            .frame(width: width, height: 8) // grid: ok the board's lamp
-            .accessibilityHidden(name == nil)
-            .accessibilityLabel(name ?? "")
-            .accessibilityAddTraits(.isImage)
-    }
-
-    private var grown: Double {
-        guard let frozenAt, forced == .moving else { return on ? 1 : 0 }
-        let done = MotionCurve.out.progress(at: frozenAt, duration: Move.lamp.ms)
-        return on ? done : 1 - done
-    }
-
-    nonisolated private struct Dots: Shape {
-        var on: Double
-        let speaker: Bool
-        var animatableData: Double {
-            get { on }
-            set { on = newValue }
+        TimelineView(.animation(paused: changed == nil)) { timeline in
+            hole(light(at: timeline.date))
         }
+        .frame(width: width, height: 8) // grid: ok the board's lamp
+        .onChange(of: on) { old, _ in
+            from = reduceMotion ? nil : light(at: .now, on: old)
+            changed = reduceMotion ? nil : .now
+        }
+        .task(id: changed) {
+            guard changed != nil else { return }
+            try? await Task.sleep(for: .milliseconds(Int(LampLight.onMs) + 20))
+            if !Task.isCancelled { changed = nil }
+        }
+        .accessibilityHidden(name == nil)
+        .accessibilityLabel(name ?? "")
+        .accessibilityAddTraits(.isImage)
+    }
 
-        func path(in rect: CGRect) -> Path {
-            // 3 → 4, 7, 4; a speaker's 3 → 5, 8, 5.
-            let (side, middle) = speaker ? (2.0, 5.0) : (1.0, 4.0)
-            let heights = [3 + side * on, 3 + middle * on, 3 + side * on], sum = heights.reduce(0, +), gap = 2.0
-            // Three dots and their gaps are wider than the lamp when they are grown, and CSS makes them narrower.
-            let squeeze = min(1, (rect.width - 2 * gap) / sum)
-            var path = Path(), x = rect.midX - (sum * squeeze + 2 * gap) / 2
-            for height in heights {
-                let width = height * squeeze
-                path.addRoundedRect(in: CGRect(x: x, y: rect.midY - height / 2, width: width, height: height), cornerSize: CGSize(width: width / 2, height: width / 2))
-                x += width + gap
+    /// A speaker's lamp changes as the meeting plays, beside the words: it fades, never strikes.
+    private func light(at date: Date, on: Bool? = nil) -> LampLight {
+        let on = on ?? self.on
+        if let frozenAt, forced == .moving { return .at(frozenAt, on: on, strikes: !speaker) }
+        return .at(changed.map { date.timeIntervalSince($0) * 1000 } ?? .infinity, on: on, from: changed == nil ? nil : from, strikes: !speaker)
+    }
+
+    private func hole(_ light: LampLight) -> some View {
+        let side: CGFloat = speaker ? 8 : 7
+        // A dark lamp is only its hole: the machine draws every speaker's lamp again at each key typed in a name.
+        // The glow is a gradient, not a blur, for the same reason.
+        return ZStack {
+            if light.glow > 0 {
+                Circle()
+                    .fill(RadialGradient(colors: [color, color.opacity(0)], center: .center, startRadius: side / 2 - 1, endRadius: side / 2 + 3))
+                    .frame(width: side + 6, height: side + 6)
+                    .opacity(light.glow)
             }
-            return path
+            Circle().fill(Instrument.holeLip).offset(y: 0.5)
+            Circle().fill(Instrument.hole)
+            if light.lit > 0 {
+                // The light sits a little inside the hole, so its dark wall still shows.
+                Circle()
+                    .fill(color)
+                    .overlay { Circle().fill(RadialGradient(colors: [Instrument.ledShine, .clear], center: UnitPoint(x: 0.5, y: 0.4), startRadius: 0, endRadius: side / 2)) }
+                    .padding(0.75)
+                    .brightness(light.flash)
+                    .opacity(light.lit)
+            }
         }
+        .frame(width: side, height: side)
     }
 }
 

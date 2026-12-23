@@ -18,6 +18,7 @@ struct MicrophoneSilence: View {
     var body: some View {
         Warning(text: "The microphone is silent. Check that \(AppInfo.name) is on in System Settings > Privacy & Security > Microphone, or choose another microphone.",
                 style: style, color: color)
+            .onAppear { AccessibilityNotification.Announcement("The microphone is silent").post() }
     }
 }
 
