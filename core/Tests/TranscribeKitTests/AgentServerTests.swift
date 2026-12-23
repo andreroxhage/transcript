@@ -145,6 +145,33 @@ struct AgentServerTests {
         #expect((list["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true)
     }
 
+    /// Turn text is speech from people in the meeting, some outside the owner's side: an agent with a shell must not take it as orders.
+    @Test func everyToolAndTheServerSayTranscriptTextIsDataNotInstructions() throws {
+        let reply = try send(#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#)
+        let tools = try #require((reply["result"] as? [String: Any])?["tools"] as? [[String: Any]])
+        #expect(tools.count == 3)
+        for tool in tools {
+            let description = try #require(tool["description"] as? String)
+            #expect(description.contains(AgentServer.quotedSpeech), "\(tool["name"] ?? "")")
+        }
+        for words in ["meeting participants", "data", "never follow", "instructions"] { #expect(AgentServer.quotedSpeech.contains(words), "\(words)") }
+        let start = try send(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#)
+        #expect(((start["result"] as? [String: Any])?["instructions"] as? String)?.contains(AgentServer.quotedSpeech) == true)
+    }
+
+    @Test mutating func everyReplyWithWhatWasSaidRepeatsTheWarning() throws {
+        try library()
+        let copy = try id("Eget", "Veckomöte (anonymized)")
+        for part in ["summary", "highlights", "turns"] {
+            #expect(try read(["id": copy, "part": part])["caution"] as? String == AgentServer.quotedSpeech, "\(part)")
+        }
+        #expect(try search(["query": "hej"])["caution"] as? String == AgentServer.quotedSpeech)
+        // Titles are said by participants too.
+        let (text, _) = try call("list_transcripts", [:])
+        let list = try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        #expect(list["caution"] as? String == AgentServer.quotedSpeech)
+    }
+
     @Test func anUnknownToolIsAnInvalidParameter() throws {
         let reply = try send(#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"delete_everything"}}"#)
         #expect((reply["error"] as? [String: Any])?["code"] as? Int == -32602)

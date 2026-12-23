@@ -102,10 +102,31 @@ private func object(_ url: URL) throws -> [String: Any] {
     #expect(try cursor.state(home: root, binary: binary) == .connected)
 }
 
+@Test func anotherToolsEntryIsLeftAloneInEveryAppsFile() throws {
+    let root = try home(), foreign = "/usr/local/bin/transcript"
+    for app in AgentApp.all {
+        let url = app.configURL(home: root)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let text = url.pathExtension == "toml" ? "[mcp_servers.transcript]\ncommand = \"\(foreign)\"\n"
+            : #"{"mcpServers":{"transcript":{"command":"\#(foreign)"}}}"#
+        try Data(text.utf8).write(to: url)
+        #expect(try app.state(home: root, binary: binary) == .taken(command: foreign), "\(app.name)")
+        #expect(try app.repair(home: root, binary: binary, exists: { _ in false }) == .taken(command: foreign), "\(app.name)")
+        #expect(throws: ClaudeConnection.Failure.taken, "\(app.name)") { try app.connect(home: root, binary: binary) }
+        #expect(throws: ClaudeConnection.Failure.taken, "\(app.name)") { try app.disconnect(home: root) }
+        #expect(try String(contentsOf: url, encoding: .utf8) == text, "\(app.name)")
+        #expect(!FileManager.default.fileExists(atPath: MCPConfig.backup(of: url).path), "\(app.name)")
+    }
+    // A table with no command (a URL server) is another tool's too.
+    let chat = try app("chatgpt"), url = chat.configURL(home: root)
+    try Data("[mcp_servers.transcript]\nurl = \"https://example.com/mcp\"\n".utf8).write(to: url)
+    #expect(try chat.state(home: root, binary: binary) == .taken(command: ""))
+}
+
 @Test func reconnectingKeepsTheKeysTheOwnerAddedToTranscriptsEntry() throws {
     let root = try home(), cline = try app("cline"), url = cline.configURL(home: root)
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try Data(#"{"mcpServers":{"transcript":{"command":"/gone/Transcript","args":["--mcp"],"disabled":false,"autoApprove":["search_transcripts"]}}}"#.utf8).write(to: url)
+    try Data(#"{"mcpServers":{"transcript":{"command":"/gone/Transcript.app/Contents/MacOS/Transcript","args":["--mcp"],"disabled":false,"autoApprove":["search_transcripts"]}}}"#.utf8).write(to: url)
     try cline.connect(home: root, binary: binary)
     let entry = try #require((try object(url))["mcpServers"] as? [String: Any])["transcript"] as? [String: Any]
     #expect(entry?["command"] as? String == binary)
@@ -178,8 +199,8 @@ private func object(_ url: URL) throws -> [String: Any] {
 @Test func reconnectingChatGPTPointsItsTableAtThisAppAndKeepsItsOtherKeys() throws {
     let root = try home(), chat = try app("chatgpt"), url = chat.configURL(home: root)
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try Data("[mcp_servers.transcript]\ncommand = '/gone/Transcript'\nargs = [\"--mcp\"]\nenabled = true\n\n[tools]\nweb = true\n".utf8).write(to: url)
-    #expect(try chat.state(home: root, binary: binary) == .moved(from: "/gone/Transcript"))
+    try Data("[mcp_servers.transcript]\ncommand = '/gone/Transcript.app/Contents/MacOS/Transcript'\nargs = [\"--mcp\"]\nenabled = true\n\n[tools]\nweb = true\n".utf8).write(to: url)
+    #expect(try chat.state(home: root, binary: binary) == .moved(from: "/gone/Transcript.app/Contents/MacOS/Transcript"))
     try chat.connect(home: root, binary: binary)
     #expect(try String(contentsOf: url, encoding: .utf8)
             == "[mcp_servers.transcript]\ncommand = \"\(binary)\"\nargs = [\"--mcp\"]\nenabled = true\n\n[tools]\nweb = true\n")
@@ -211,7 +232,7 @@ private func object(_ url: URL) throws -> [String: Any] {
 @Test func disconnectingChatGPTKeepsTheCommentAboveTheNextTable() throws {
     let root = try home(), chat = try app("chatgpt"), url = chat.configURL(home: root)
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try Data("a = 1\n\n[mcp_servers.transcript]\ncommand = \"/x\"\n\n# my tools\n[tools]\nweb = true\n".utf8).write(to: url)
+    try Data("a = 1\n\n[mcp_servers.transcript]\ncommand = \"/Old/Transcript.app/Contents/MacOS/Transcript\"\n\n# my tools\n[tools]\nweb = true\n".utf8).write(to: url)
     try chat.disconnect(home: root)
     #expect(try String(contentsOf: url, encoding: .utf8) == "a = 1\n\n# my tools\n[tools]\nweb = true\n")
 }
@@ -255,10 +276,10 @@ private func object(_ url: URL) throws -> [String: Any] {
 @Test func chatGPTsTableIsReadRightPastArraysQuotedKeysAndOtherServers() throws {
     let root = try home(), chat = try app("chatgpt"), url = chat.configURL(home: root)
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try Data("[mcp_servers.transcript]\ncommand = \"/old\"\n\"args\" = [\"--mcp\"]\n".utf8).write(to: url)
+    try Data("[mcp_servers.transcript]\ncommand = \"/Old/Transcript.app/Contents/MacOS/Transcript\"\n\"args\" = [\"--mcp\"]\n".utf8).write(to: url)
     try chat.connect(home: root, binary: binary)
     #expect(try String(contentsOf: url, encoding: .utf8) == "[mcp_servers.transcript]\ncommand = \"\(binary)\"\n\"args\" = [\"--mcp\"]\n")
-    let other = "[[profiles]]\nname = \"a\"\n\n[mcp_servers.transcripts]\ncommand = \"/y\"\n\n[mcp_servers.transcript]\ncommand = \"/x\"\nenv_vars = [\n  [\"A\"],\n]\n\"[k]\" = 1\n"
+    let other = "[[profiles]]\nname = \"a\"\n\n[mcp_servers.transcripts]\ncommand = \"/y\"\n\n[mcp_servers.transcript]\ncommand = \"/Old/Transcript.app/Contents/MacOS/Transcript\"\nenv_vars = [\n  [\"A\"],\n]\n\"[k]\" = 1\n"
     try Data(other.utf8).write(to: url)
     try chat.disconnect(home: root)
     #expect(try String(contentsOf: url, encoding: .utf8) == "[[profiles]]\nname = \"a\"\n\n[mcp_servers.transcripts]\ncommand = \"/y\"\n")

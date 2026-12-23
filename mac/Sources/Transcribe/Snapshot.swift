@@ -23,10 +23,12 @@ enum Snapshot {
     static let states = ["find-in-transcript", "find-no-results", "find-long-meeting", "learn-from-edits", "suggested-fixes", "suggested-fixes-finding", "suggested-fixes-empty", "suggested-fixes-skipped", "anonymize", "anonymize-finding", "anonymize-check", "anonymize-error", "anonymize-saved", "anonymized", "library", "library-search", "paper", "states", "foundation", "kinds", "menus", "layers", "proof", "drawings"] + boardLibraries.keys.sorted() + settingsBoards.keys.sorted()
         + OnboardingWindow.snapshotStates
     /// The Settings boards (`S-9-*`) and their tab. `settings-call-audio-off`: General with call audio off, for its warning.
+    /// `settings-ai-conflict`: the Connect App sheet with another tool's server named transcript in Grok Build's settings.
     static let settingsBoards: [String: SettingsTab] = [
         "S-9-settings-general": .general, "S-9-settings-vocabulary": .vocabulary, "settings-call-audio-off": .general,
         "S-12-settings-projects": .projects, "S-12-settings-projects-one": .projects, "S-12-folder-change": .projects,
         "S-13-settings-ai": .ai, "S-13-settings-ai-connected": .ai, "S-13-settings-ai-no-apps": .ai, "S-13-settings-ai-connect-app": .ai,
+        "settings-ai-conflict": .ai,
     ]
 
     /// The boards' made-up projects (`S-12-*`); every other state has the one a new user has. Paths in this Mac's home, shown with "~".
@@ -71,7 +73,8 @@ enum Snapshot {
     static func showLinks(_ state: String) {
         let connected = state.hasSuffix("-connected") || state.hasSuffix("-connect-app"), none = state.hasSuffix("-no-apps")
         ClaudeLinks.shared.show(connected: connected, claudeFound: !none)
-        ConnectApps.shared.show(connected: connected, none: none, open: state == "S-13-settings-ai-connect-app" || none)
+        let conflict = state == "settings-ai-conflict"
+        ConnectApps.shared.show(connected: connected, none: none, conflict: conflict, open: state == "S-13-settings-ai-connect-app" || none || conflict)
     }
     /// The boards' made-up library (`S-7-*`), instead of the folder's: its groups, how far each item got, and rows drawn in the state
     /// the pointer, the keyboard or a window in the background would give them.

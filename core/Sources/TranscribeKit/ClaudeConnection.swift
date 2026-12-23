@@ -7,14 +7,35 @@ public enum ClaudeConnection {
         case notConnected, connected
         /// Connected to another copy of the app, at this path.
         case moved(from: String)
+        /// Another tool's server has Transcript's name (its command, or empty when it has none): never changed or taken out.
+        case taken(command: String)
     }
 
     public enum Failure: Error, Equatable {
         /// The file is not a JSON object with an object of servers: never overwritten.
         case unreadable
+        /// Another tool's server has Transcript's name: never overwritten or taken out.
+        case taken
     }
 
     static let name = "transcript"
+
+    /// Whether an entry's command is a copy of this app: the installed one, a test copy, or one that was moved. Any other command
+    /// (`npx`, a script, a tool installed as `transcript`) is another tool's.
+    public static func isTranscript(command: String) -> Bool {
+        command.hasPrefix("/") && command.hasSuffix(".app/Contents/MacOS/Transcript")
+    }
+
+    /// An entry with this command, seen from this binary.
+    static func state(command: String, binary: String) -> State {
+        command == binary ? .connected : isTranscript(command: command) ? .moved(from: command) : .taken(command: command)
+    }
+
+    /// What the owner reads when another tool's server has Transcript's name in this app.
+    public static func conflict(app: String) -> String {
+        "\(app) already has a server named \u{201C}transcript\u{201D} from another tool, so Transcript left it alone. "
+            + "To connect, rename or remove that server in \(app)'s MCP settings, then try again."
+    }
 
     /// Claude Desktop's config file, in this home folder (`AgentHome`).
     public static func desktopConfig(home: URL) -> URL { home.appending(path: "Library/Application Support/Claude/claude_desktop_config.json") }
@@ -43,11 +64,11 @@ public enum ClaudeConnection {
         return .connected
     }
 
-    /// Whether an entry is this app's, moved: one for a copy that is still there (a test copy) or that names no path of its own
-    /// (`npx`, a URL) is someone else's and stays.
+    /// Whether an entry is a copy of this app that is gone. One for a copy that is still there (a test copy) stays, and so does
+    /// another tool's (`taken`), even when its command is gone.
     public static func repairs(_ state: State, exists: (String) -> Bool = FileManager.default.fileExists) -> Bool {
         guard case .moved(let old) = state else { return false }
-        return old.hasPrefix("/") && !exists(old)
+        return isTranscript(command: old) && !exists(old)
     }
 
     /// Claude Code's state from its user config (`~/.claude.json`), which only `claude` itself writes.
@@ -86,23 +107,31 @@ public enum MCPConfig {
     }
 
     /// Adds Transcript's entry, or points it at this binary. Keys the owner added to it (`env`, `autoApprove`) stay.
-    /// Nothing is written when it is already this one.
+    /// Nothing is written when it is already this one, and another tool's entry under the name is never replaced.
     public static func connect(config: URL, binary: String, typed: Bool = false) throws {
-        let current = try servers(in: try load(config.resolvingSymlinksInPath()))[name] as? [String: Any] ?? [:]
+        let servers = try servers(in: try load(config.resolvingSymlinksInPath()))
+        if case .taken = state(of: servers, binary: binary) { throw ClaudeConnection.Failure.taken }
+        let current = servers[name] as? [String: Any] ?? [:]
         let entry = current.merging(entry(binary: binary, typed: typed)) { $1 }
         if (current as NSDictionary).isEqual(to: entry) { return }
         try change(config) { $0[name] = entry }
     }
 
+    /// Takes out Transcript's entry; another tool's under the name stays.
     public static func disconnect(config: URL) throws {
-        guard try servers(in: try load(config.resolvingSymlinksInPath()))[name] != nil else { return }
+        let servers = try servers(in: try load(config.resolvingSymlinksInPath()))
+        guard servers[name] != nil else { return }
+        guard ClaudeConnection.isTranscript(command: command(of: servers)) else { throw ClaudeConnection.Failure.taken }
         try change(config) { $0[name] = nil }
     }
 
     static func state(of servers: [String: Any], binary: String) -> ClaudeConnection.State {
-        guard let entry = servers[name] as? [String: Any] else { return .notConnected }
-        let command = entry["command"] as? String ?? ""
-        return command == binary ? .connected : .moved(from: command)
+        servers[name] == nil ? .notConnected : ClaudeConnection.state(command: command(of: servers), binary: binary)
+    }
+
+    /// Transcript's entry's command; empty when it has none (a URL server) or is not an object.
+    private static func command(of servers: [String: Any]) -> String {
+        (servers[name] as? [String: Any])?["command"] as? String ?? ""
     }
 
     /// The file's object, or an empty one when it is missing or blank.

@@ -118,17 +118,51 @@ private func server(_ url: URL) throws -> [String: Any]? {
     #expect(ClaudeConnection.codeRemove == ["mcp", "remove", "-s", "user", "transcript"])
 }
 
-@Test func anEntryWithNoPathOfItsOwnIsNeverRepaired() throws {
+@Test func onlyACommandInsideTranscriptsAppIsOurs() {
+    for ours in ["/Applications/Transcript.app/Contents/MacOS/Transcript",
+                 "/Users/x/Library/Developer/Transcript/run/Transcript.app/Contents/MacOS/Transcript",
+                 "/Volumes/Old Mac/Apps/Transcript 2.app/Contents/MacOS/Transcript"] {
+        #expect(ClaudeConnection.isTranscript(command: ours), "\(ours)")
+    }
+    for foreign in ["npx", "npx -y transcript-mcp", "/usr/local/bin/transcript", "/usr/local/bin/Transcript", "/usr/bin/python3",
+                    "/Users/x/tools/transcript/server.py", "uvx", "", "Transcript.app/Contents/MacOS/Transcript",
+                    "/Applications/Transcript.app/Contents/MacOS/Transcript-helper", "/Applications/Other.app/Contents/MacOS/Other"] {
+        #expect(!ClaudeConnection.isTranscript(command: foreign), "\(foreign)")
+    }
+}
+
+@Test func anotherToolsEntryNamedTranscriptIsTakenAndNeverChanged() throws {
     let config = try folder().appending(path: "claude_desktop_config.json")
-    for entry in [#"{"url":"http://localhost:1"}"#, #"{"command":"npx","args":["transcript"]}"#] {
+    for entry in [#"{"url":"http://localhost:1"}"#, #"{"command":"npx","args":["transcript"]}"#,
+                  #"{"command":"/usr/local/bin/transcript"}"#, #"{"command":"/usr/bin/python3","args":["/gone/transcript.py"]}"#, #""transcript""#] {
         let text = #"{"mcpServers":{"transcript":\#(entry)}}"#
         try Data(text.utf8).write(to: config)
-        _ = try ClaudeConnection.repairDesktop(config: config, binary: binary, exists: { _ in false })
+        guard case .taken = try ClaudeConnection.desktopState(config: config, binary: binary) else {
+            Issue.record("\(entry) is not taken"); continue
+        }
+        // Its command is gone too: still another tool's.
+        #expect(try ClaudeConnection.repairDesktop(config: config, binary: binary, exists: { _ in false }) != .connected)
+        #expect(throws: ClaudeConnection.Failure.taken) { try ClaudeConnection.connectDesktop(config: config, binary: binary) }
+        #expect(throws: ClaudeConnection.Failure.taken) { try ClaudeConnection.disconnectDesktop(config: config) }
         #expect(try String(contentsOf: config, encoding: .utf8) == text)
     }
-    #expect(ClaudeConnection.repairs(.moved(from: "/gone/Transcript"), exists: { _ in false }))
-    #expect(!ClaudeConnection.repairs(.moved(from: "/here/Transcript"), exists: { _ in true }))
+    #expect(ClaudeConnection.repairs(.moved(from: "/gone/Transcript.app/Contents/MacOS/Transcript"), exists: { _ in false }))
+    #expect(!ClaudeConnection.repairs(.moved(from: "/here/Transcript.app/Contents/MacOS/Transcript"), exists: { _ in true }))
+    #expect(!ClaudeConnection.repairs(.taken(command: "/usr/local/bin/transcript"), exists: { _ in false }))
     #expect(!ClaudeConnection.repairs(.connected, exists: { _ in false }))
+}
+
+@Test func claudeCodesEntryForAnotherToolIsTaken() {
+    let user = Data(#"{"mcpServers":{"transcript":{"type":"stdio","command":"/usr/local/bin/transcript","args":[]}}}"#.utf8)
+    #expect(ClaudeConnection.codeState(config: user, binary: binary) == .taken(command: "/usr/local/bin/transcript"))
+    let remote = Data(#"{"mcpServers":{"transcript":{"type":"http","url":"https://example.com/mcp"}}}"#.utf8)
+    #expect(ClaudeConnection.codeState(config: remote, binary: binary) == .taken(command: ""))
+}
+
+@Test func theConflictSaysWhatIsWrongAndWhatToDo() {
+    #expect(ClaudeConnection.conflict(app: "Claude Code")
+            == "Claude Code already has a server named \u{201C}transcript\u{201D} from another tool, so Transcript left it alone. "
+            + "To connect, rename or remove that server in Claude Code's MCP settings, then try again.")
 }
 
 @Test func disconnectingWhenTranscriptIsNotThereLeavesTheFileAsItIs() throws {

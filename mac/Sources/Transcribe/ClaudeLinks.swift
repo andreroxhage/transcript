@@ -69,21 +69,29 @@ import TranscribeKit
     private var binary: String { AgentSetup.binary }
     private var snapshot: Bool { ProcessInfo.processInfo.environment["APP_SNAPSHOT"] != nil }
 
-    /// Reads both clients again, and points either at this app when the app it named was moved.
+    /// Reads both clients again, and points either at this app when the copy of Transcript it named was moved. Another tool's server
+    /// under Transcript's name stays, and the note says so.
     func refresh() async {
         guard !snapshot, !code.busy, !desktop.busy else { return }
         let binary = binary
         desktop.problem = nil
         do {
             desktop.state = try ClaudeConnection.repairDesktop(config: desktopConfig, binary: binary)
+            if case .taken = desktop.state { desktop.problem = ClaudeConnection.conflict(app: Client.desktop.rawValue) }
         } catch {
             desktop.state = .notConnected
             desktop.problem = unreadable
         }
         claude = await Self.findClaude()
         searched = true
-        code.state = ClaudeConnection.codeState(config: FileManager.default.contents(atPath: ClaudeConnection.codeConfig(home: home.settings).path), binary: binary)
+        code.state = codeState
+        if case .taken = code.state { code.problem = ClaudeConnection.conflict(app: Client.code.rawValue) } else { code.problem = nil }
         if ClaudeConnection.repairs(code.state), !code.busy { await connect(.code, quietly: true) }
+    }
+
+    /// Claude Code's entry as its config says now.
+    private var codeState: ClaudeConnection.State {
+        ClaudeConnection.codeState(config: FileManager.default.contents(atPath: ClaudeConnection.codeConfig(home: home.settings).path), binary: binary)
     }
 
     /// `quietly`: a repair the owner did not ask for, so nothing is said and nothing waits on a restart.
@@ -105,11 +113,20 @@ import TranscribeKit
                 desktop.state = .connected
                 desktop.justConnected = !quietly
             } catch {
-                desktop.problem = error as? ClaudeConnection.Failure == .unreadable ? unreadable
-                    : "Transcript can't save Claude Desktop's settings. Check that you can edit its folder, then try again."
+                desktop.problem = switch error as? ClaudeConnection.Failure {
+                case .unreadable: unreadable
+                case .taken: ClaudeConnection.conflict(app: Client.desktop.rawValue)
+                case nil: "Transcript can't save Claude Desktop's settings. Check that you can edit its folder, then try again."
+                }
             }
         case .code:
             guard let claude else { return }
+            // Read again: `claude mcp remove` must never take out another tool's server.
+            code.state = codeState
+            if case .taken = code.state {
+                code.problem = ClaudeConnection.conflict(app: Client.code.rawValue)
+                break
+            }
             // An entry for another copy of the app must go first: `claude mcp add` never replaces one.
             if code.state != .notConnected { await run(claude, ClaudeConnection.codeRemove) }
             if await run(claude, ClaudeConnection.codeAdd(binary: binary)) {
@@ -134,10 +151,12 @@ import TranscribeKit
                 try ClaudeConnection.disconnectDesktop(config: desktopConfig)
                 desktop = Link()
             } catch {
-                desktop.problem = unreadable
+                desktop.problem = error as? ClaudeConnection.Failure == .taken ? ClaudeConnection.conflict(app: Client.desktop.rawValue) : unreadable
             }
         case .code:
             guard let claude else { return }
+            code.state = codeState
+            if case .taken = code.state { code.problem = ClaudeConnection.conflict(app: Client.code.rawValue); break }
             if await run(claude, ClaudeConnection.codeRemove) { code = Link() } else { code.problem = "Claude Code didn't disconnect. Try again." }
         }
         announce(self[client].problem ?? "\(client.rawValue) disconnected")

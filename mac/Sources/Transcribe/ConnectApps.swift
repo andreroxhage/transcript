@@ -53,12 +53,14 @@ extension AgentHome {
         if snapshot { show(connected: false) }
     }
 
-    /// A board's made-up state: Claude Desktop, ChatGPT, Grok Build and VS Code on this Mac (none with `none`), Grok Build connected or
-    /// not, the sheet open or not. Claude Code is `ClaudeLinks`'.
-    func show(connected: Bool, none: Bool = false, open: Bool = false) {
+    /// A board's made-up state: Claude Desktop, ChatGPT, Grok Build and VS Code on this Mac (none with `none`), Grok Build connected,
+    /// taken by another tool's server (`conflict`) or neither, the sheet open or not. Claude Code is `ClaudeLinks`'.
+    func show(connected: Bool, none: Bool = false, conflict: Bool = false, open: Bool = false) {
         found = none ? [] : AgentApp.all.filter { ["chatgpt", "cursor", "vscode"].contains($0.id) }
         claudeDesktopFound = !none
-        links = connected ? ["cursor": Link(state: .connected)] : [:]
+        let grok = found.first { $0.id == "cursor" }?.name ?? ""
+        links = connected ? ["cursor": Link(state: .connected)]
+            : conflict ? ["cursor": Link(state: .taken(command: "/usr/local/bin/transcript"), problem: ClaudeConnection.conflict(app: grok))] : [:]
         openInSettings = open
     }
 
@@ -98,7 +100,7 @@ extension AgentHome {
     private var snapshot: Bool { ProcessInfo.processInfo.environment["APP_SNAPSHOT"] != nil }
 
     /// Looks for the apps again (their app, or the folder of their config) and reads each one's config. An entry for a copy of this app
-    /// that is gone points at this one again, as Claude Desktop's does.
+    /// that is gone points at this one again, as Claude Desktop's does; another tool's under Transcript's name stays, and the note says so.
     func refresh() async {
         guard !snapshot else { return }
         let binary = AgentSetup.binary, home = home
@@ -111,6 +113,7 @@ extension AgentHome {
                 let before = try app.state(home: home.settings, binary: binary)
                 link.state = try app.repair(home: home.settings, binary: binary)
                 if before != link.state { link.justConnected = true }
+                if case .taken = link.state { link.problem = ClaudeConnection.conflict(app: app.name) }
             } catch {
                 link.state = .notConnected
                 link.problem = problem(app, error, fix: Self.addYourself(app))
@@ -158,10 +161,13 @@ extension AgentHome {
     }
 
     /// A file Transcript can't safely edit (comments, another form of its entry) is never written: `fix` says what the owner does instead.
+    /// Nor is another tool's server under Transcript's name.
     private func problem(_ app: AgentApp, _ error: Error, fix: String) -> String {
-        error as? ClaudeConnection.Failure == .unreadable
-            ? "Transcript can't safely edit \(app.name)'s settings file, so it left it alone. \(fix)"
-            : "Transcript can't save \(app.name)'s settings. Check that you can edit \(Projects.shown(app.configURL(home: home.settings).deletingLastPathComponent().path)), then try again."
+        switch error as? ClaudeConnection.Failure {
+        case .unreadable: "Transcript can't safely edit \(app.name)'s settings file, so it left it alone. \(fix)"
+        case .taken: ClaudeConnection.conflict(app: app.name)
+        case nil: "Transcript can't save \(app.name)'s settings. Check that you can edit \(Projects.shown(app.configURL(home: home.settings).deletingLastPathComponent().path)), then try again."
+        }
     }
 
     /// VoiceOver reads what changed beside the key just pressed.
