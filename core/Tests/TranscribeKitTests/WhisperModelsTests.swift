@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import TranscribeKit
@@ -9,10 +10,22 @@ private let roomy = ThisMac(memory: 32 * gib, appleSilicon: true, freeDisk: 100_
     #expect(WhisperModel.catalog.map(\.name) == ["kb-whisper-large", "whisper-large-v3-turbo", "whisper-large-v3"])
     let large = WhisperModel.named("whisper-large-v3")
     #expect(large?.title == "Whisper Large v3")
-    #expect(large?.url == URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin"))
     #expect(large?.bytes == 3_095_033_483)
     #expect(WhisperModel.named("kb-whisper-large")?.title == "KB-Whisper Large (Swedish)")
     #expect(WhisperModel.named("ggml-custom-medium") == nil)
+}
+
+/// Each address names a commit, which the publisher cannot change, and the hash is the file users have downloaded since 1.0.
+@Test func everyModelIsPinnedToACommitAndItsHash() {
+    let pinned = WhisperModel.catalog.map { [$0.url.absoluteString, $0.sha256] }
+    #expect(pinned == [
+        ["https://huggingface.co/KBLab/kb-whisper-large/resolve/d5d5984b4d8f7c4847a8ea203f1976285fb28300/ggml-model.bin",
+         "b66f2dda369a88f6c03fe37326d7cc37aa216f6f34e6fc1be686e497ba9c2f39"],
+        ["https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin",
+         "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69"],
+        ["https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3.bin",
+         "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2"],
+    ])
 }
 
 @Test func aModelRunsWellWithFourTimesItsMemoryOnAppleSilicon() {
@@ -96,7 +109,8 @@ private final class Fractions: @unchecked Sendable {
     try data.write(to: source)
     let fractions = Fractions()
 
-    try await ModelDownload.file(from: source, to: destination) { fractions.add($0) }
+    let sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    try await ModelDownload.file(from: source, to: destination, sha256: sha256) { fractions.add($0) }
 
     #expect(try Data(contentsOf: destination) == data)
     #expect(fractions.all.last == 1)
@@ -112,7 +126,7 @@ private final class Fractions: @unchecked Sendable {
     let destination = folder.appending(path: "whisper-large-v3.bin")
 
     await #expect(throws: (any Error).self) {
-        try await ModelDownload.file(from: folder.appending(path: "missing.bin"), to: destination) { _ in }
+        try await ModelDownload.file(from: folder.appending(path: "missing.bin"), to: destination, sha256: "") { _ in }
     }
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
 }

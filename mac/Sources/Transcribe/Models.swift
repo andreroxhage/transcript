@@ -702,9 +702,9 @@ final class AppModel {
                 try FileManager.default.createDirectory(at: Engine.modelsDir, withIntermediateDirectories: true)
                 // The voice-activity model first: under 1 MB, and whisper-cli transcribes without it, but with silences skipped.
                 if !FileManager.default.fileExists(atPath: Engine.vadFile.path) {
-                    try await ModelDownload.file(from: VoiceModel.silero.url, to: Engine.vadFile) { _ in }
+                    try await ModelDownload.file(from: VoiceModel.silero.url, to: Engine.vadFile, sha256: VoiceModel.silero.sha256) { _ in }
                 }
-                try await ModelDownload.file(from: entry.url, to: ModelFolders.model(name, in: Engine.support)) { done in
+                try await ModelDownload.file(from: entry.url, to: ModelFolders.model(name, in: Engine.support), sha256: entry.sha256) { done in
                     // URLSession reports every few kilobytes; the display shows whole percents.
                     guard percent.withLock({ old in defer { old = Int(done * 100) }; return old != Int(done * 100) }) else { return }
                     Task { @MainActor in if self.downloads == id, self.download?.failure == nil { self.downloaded(done) } }
@@ -715,11 +715,7 @@ final class AppModel {
                 await transcribeWaitingSample()
             } catch {
                 guard !Task.isCancelled, downloads == id else { return }
-                let reason = switch error {
-                case ModelDownload.Failure.status(let code): "The server answered \(code)."
-                case ModelDownload.Failure.incomplete: "The download ended before the whole file arrived."
-                default: error.localizedDescription
-                }
+                let reason = (error as? ModelDownload.Failure)?.words ?? error.localizedDescription
                 download?.failure = reason
                 sayDownloadStopped()
             }

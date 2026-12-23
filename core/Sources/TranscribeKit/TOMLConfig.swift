@@ -9,16 +9,21 @@ public enum TOMLConfig {
     public static func state(config: URL, binary: String) throws -> ClaudeConnection.State {
         let lines = try load(config)
         guard let table = try table(in: lines) else { return .notConnected }
-        let command = lines[table].compactMap { value(of: "command", in: $0) }.first ?? ""
-        return command == binary ? .connected : .moved(from: command)
+        return ClaudeConnection.state(command: command(in: lines[table]), binary: binary)
     }
 
-    /// Adds the table, or points its `command` and `args` at this binary. Nothing is written when it is already this one.
+    private static func command(in table: ArraySlice<String>) -> String {
+        table.compactMap { value(of: "command", in: $0) }.first ?? ""
+    }
+
+    /// Adds the table, or points its `command` and `args` at this binary. Nothing is written when it is already this one, and another
+    /// tool's table under the name is never changed.
     public static func connect(config: URL, binary: String) throws {
         let lines = try load(config.resolvingSymlinksInPath())
         let command = "command = \(quoted(binary))", args = #"args = ["--mcp"]"#
         var changed = lines
         if let table = try table(in: lines) {
+            if case .taken = ClaudeConnection.state(command: self.command(in: lines[table]), binary: binary) { throw ClaudeConnection.Failure.taken }
             var body = Array(lines[table].dropFirst())
             // A line that already says this keeps its own spacing and comment.
             let at = { (key: String) in body.firstIndex { plain(self.key(of: $0) ?? "") == key } }
@@ -37,6 +42,7 @@ public enum TOMLConfig {
     public static func disconnect(config: URL) throws {
         var lines = try load(config.resolvingSymlinksInPath())
         guard let table = try table(in: lines) else { return }
+        guard ClaudeConnection.isTranscript(command: command(in: lines[table])) else { throw ClaudeConnection.Failure.taken }
         let last = table.upperBound == lines.count
         lines.removeSubrange(table)
         if last, lines.last != "" { lines.append("") }

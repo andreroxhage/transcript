@@ -64,10 +64,11 @@ summary with a local model, and keeps every transcript as Markdown in a library.
 - Accessibility: walk the app from outside with an `AXUIElement` client (`mac/tools/walk.swift`). Inside the app SwiftUI's tree is empty. Snapshot mode only: never walk a real library.
 - The library rows are our own (`LibraryCard`, S26), not a `List`. A `.id` or a `.contextMenu` on each row drops frames when scrolling 1 000 rows (measured in S26): keep one menu for the whole list.
 - Save the Markdown only after a user change, never when opening a transcript: opening must not rewrite a file the user may have edited elsewhere.
+- The Whisper and Silero model addresses name a fixed Hugging Face commit, and each file must match its SHA-256. To change a model, change its commit and hash in `WhisperModels.swift` and `mac/tools/install-requirements.sh` together.
 - `mac/build.sh` stops with "binary is older than" after an edit that does not change compiled code (a comment). Delete `~/Library/Developer/Transcript/build/release/Transcribe` and build again.
 
 ## Privacy
 
 - Recordings and transcripts are confidential: client meetings, research interviews. Never copy them into the repo, a test, a log, a PR, or a prompt. Test with `mac/tools/make-test-audio.sh` audio in `/tmp`.
 - Never read a real library folder (`~/Library/Application Support/Transcript/Recordings/`) without its owner's OK in chat.
-- Everything runs offline; add no network calls except to the local Ollama and the model downloads: the Whisper model chosen (when the user asks for it: onboarding's Download key, Try a Sample, or a pick in the model picker), the Silero VAD model and FluidAudio's speaker models (plain GETs of public files from Hugging Face, with a Range header to resume; nothing about the user is sent).
+- Everything runs offline; add no network calls except to the local Ollama and the model downloads: the Whisper model chosen (when the user asks for it: onboarding's Download key, Try a Sample, or a pick in the model picker), the Silero VAD model and FluidAudio's speaker models (plain GETs of public files from Hugging Face, with Range and If-Range headers to resume; nothing about the user is sent).
