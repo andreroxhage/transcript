@@ -167,7 +167,8 @@ enum StepTwo {
         @Environment(AppModel.self) private var model
 
         var body: some View {
-            Choices("Languages in your meetings", selection: Binding(get: { Set(model.spokenLanguages.codes) }, set: choose),
+            // A closure, not `set: choose`: Swift 6.3 (Xcode 26) crashes compiling the method reference as a Binding setter.
+            Choices("Languages in your meetings", selection: Binding(get: { Set(model.spokenLanguages.codes) }, set: { choose($0) }),
                     options: SpokenLanguages.keys.map { .init(SpokenLanguages.name($0), $0) })
                 .frame(width: 360, alignment: .leading)
                 .offset(x: left, y: 156)
