@@ -379,6 +379,7 @@ private struct TranscriptionSettingsSheet: View {
                 Button {
                     model.editingSettings = false
                     model.settingsTab = .vocabulary
+                    model.vocabularyProject = nil
                     openSettings()
                 } label: { KeyLabel("Edit…") }
                     .buttonStyle(.key(.small))

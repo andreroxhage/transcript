@@ -24,8 +24,10 @@ enum Snapshot {
         + OnboardingWindow.snapshotStates
     /// The Settings boards (`S-9-*`) and their tab. `settings-call-audio-off`: General with call audio off, for its warning.
     /// `settings-ai-conflict`: the Connect App sheet with another tool's server named transcript in Grok Build's settings.
+    /// `settings-vocabulary-projects`: Vocabulary with several projects, for its project key.
     static let settingsBoards: [String: SettingsTab] = [
         "S-9-settings-general": .general, "S-9-settings-vocabulary": .vocabulary, "settings-call-audio-off": .general,
+        "settings-vocabulary-projects": .vocabulary,
         "S-12-settings-projects": .projects, "S-12-settings-projects-one": .projects, "S-12-folder-change": .projects,
         "S-13-settings-ai": .ai, "S-13-settings-ai-connected": .ai, "S-13-settings-ai-no-apps": .ai, "S-13-settings-ai-connect-app": .ai,
         "settings-ai-conflict": .ai,
@@ -44,7 +46,7 @@ enum Snapshot {
         let study = Project(name: "Interview study", folder: home + "/Projekt/Intervjustudie", agents: .init(enabled: ai, anonymizedOnly: false))
         let ekverken = Project(name: "Ekverken", folder: "/Volumes/Projekt SSD/Ekverken")
         let list: [Project] = switch state {
-        case "S-12-settings-projects", "S-12-folder-change": [nordlykt, study, ekverken, mine]
+        case "S-12-settings-projects", "S-12-folder-change", "settings-vocabulary-projects": [nordlykt, study, ekverken, mine]
         case _ where state.hasPrefix("S-13-settings-ai"): [nordlykt, study, ekverken, mine]
         case "S-12-folder-missing": [ekverken, nordlykt, mine]
         case _ where state.hasPrefix("S-12-") && state != "S-12-settings-projects-one": [nordlykt, study, mine]

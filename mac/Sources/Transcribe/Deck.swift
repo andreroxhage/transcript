@@ -373,6 +373,7 @@ private struct FileSettings: View {
                         Spacer(minLength: 8)
                         Button {
                             model.settingsTab = .vocabulary
+                            model.vocabularyProject = nil
                             openSettings()
                         } label: { KeyLabel("Edit…") }
                             .buttonStyle(.key(.small))

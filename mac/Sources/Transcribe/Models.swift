@@ -203,6 +203,8 @@ final class AppModel {
     /// A library row being dragged: the projects show, to drop it on one (board `S-12-drag-to-project`).
     var draggingRow: LibraryItem?
     var settingsTab: SettingsTab = .general
+    /// The project whose list Settings › Vocabulary shows; nil is the current one, as Edit… and each opening show it.
+    var vocabularyProject: UUID?
     /// The language the current transcript was made with.
     private(set) var language = "auto"
 
@@ -1065,7 +1067,7 @@ final class AppModel {
     /// Counts the onboarding window's becoming key, so the folder's write check reads the disk again.
     var folderCheck = 0
 
-    /// Escape and the close light end onboarding only once they may (decision 9).
+    /// Before this, Escape does nothing and the close light does not end a launch's onboarding (`OnboardingWindow.closed`).
     var onboardingMayClose: Bool {
         Onboarding.mayClose(modelOnDisk: !installedModels.isEmpty, downloading: download.map { $0.failure == nil } == true, anyModelFits: anyModelFits)
     }
@@ -1292,7 +1294,7 @@ final class AppModel {
         if let next = Onboarding.next(after: run.step, in: run.steps) { onboarding?.step = next } else { endOnboarding() }
     }
 
-    /// Get Started, Escape and the close light where allowed, the model step alone's Download: the rest is done later from
+    /// Get Started, Escape and the close light where they may, the model step alone's Download: the rest is done later from
     /// Settings (S44-D6). The window closes and the main window shows; a download that keeps going is not touched.
     func endOnboarding() {
         guard let run = onboarding else { return }

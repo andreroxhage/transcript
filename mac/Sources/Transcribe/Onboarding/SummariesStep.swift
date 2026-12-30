@@ -88,7 +88,7 @@ struct SummariesStep: OnboardingStepView {
         .frame(width: 960, height: 600, alignment: .topLeading)
         // "About <model>": the app's own popover beside the row's "i" key, as step 2's; Escape and a click outside close it.
         .ownDialog("About \(open.map { rows[$0].name } ?? "")", isOpen: Binding { open != nil } set: { if !$0 { aboutOpen = nil } }, width: 236,
-                   at: .tip(.topLeading, EdgeInsets(top: 160 + 5 + CGFloat(open ?? 0) * 58 - 17, leading: 408, bottom: 0, trailing: 0))) {
+                   at: .tip(EdgeInsets(top: 160 + 5 + CGFloat(open ?? 0) * 58 - 17, leading: 408, bottom: 0, trailing: 0))) {
             if let open, let entry = rows[open].model { AboutSummaryModel(model: entry) }
         }
         .onDisappear { aboutOpen = nil }

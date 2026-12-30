@@ -29,6 +29,7 @@ final class ProjectStore {
     }
 
     var current: Project { projects.current }
+    var hasSeveral: Bool { projects.list.count > 1 }
     func project(_ id: UUID?) -> Project? { projects.list.first { $0.id == id } }
     var folder: URL { URL(filePath: current.folder, directoryHint: .isDirectory) }
     /// A missing folder is created when the first file goes in: only one that was there and is gone stops recording.
@@ -46,16 +47,19 @@ final class ProjectStore {
         UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["vocabulary"] as? String ?? ""
     }
 
-    /// The current project's vocabulary (#173): what Settings edits, the panels count and every run uses. Saved without `check()`:
-    /// Settings sets it at each keystroke, and a list cannot change the folder's state.
+    /// The current project's vocabulary (#173): what the panels count and every run uses.
     var vocabulary: String {
         get { current.vocabulary }
-        set {
-            projects.setVocabulary(current.id, to: newValue)
-            if !isolated { projects.save(.standard) }
-        }
+        set { setVocabulary(of: current.id, to: newValue) }
     }
     var vocabularyTerms: [String] { Vocabulary.terms(from: vocabulary) }
+
+    /// Any project's list, as Settings edits it. Saved without `check()`: Settings sets it at each keystroke, and a list cannot change
+    /// the folder's state.
+    func setVocabulary(of id: UUID, to vocabulary: String) {
+        projects.setVocabulary(id, to: vocabulary)
+        if !isolated { projects.save(.standard) }
+    }
 
     func check() {
         // The app's own folder is made when the first recording goes in, as before projects.

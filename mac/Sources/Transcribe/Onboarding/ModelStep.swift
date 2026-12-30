@@ -35,7 +35,7 @@ struct ModelStep: OnboardingStepView {
         // "About <model>": the app's own popover over the step, beside the row's "i" key; Escape and a click outside close it.
         .ownDialog("About \(open.map { choice.rows[$0].model.shortTitle } ?? "")",
                    isOpen: Binding(get: { open != nil }, set: { if !$0 { about.name = nil } }), width: 236,
-                   at: .tip(.topLeading, EdgeInsets(top: open.map { top(of: $0, in: choice) - 17 } ?? 0, leading: 408, bottom: 0, trailing: 0))) {
+                   at: .tip(EdgeInsets(top: open.map { top(of: $0, in: choice) - 17 } ?? 0, leading: 408, bottom: 0, trailing: 0))) {
             if let open { AboutModel(model: choice.rows[open].model) }
         }
         .onDisappear { about.name = nil }
