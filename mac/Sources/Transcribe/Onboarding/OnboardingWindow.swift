@@ -4,8 +4,9 @@ import Combine
 import SwiftUI
 import TranscribeKit
 
-// Onboarding V5 in its own window (ADR 0004, boards `V5-*`): 960 × 600, fixed, centred, our own frame with the traffic lights. The
-// page of the step on screen, and under it the bar: a line at 504, the step dots at 56,549, a note after them, the keys right 24, top 530.
+// Onboarding V5 in its own window (ADR 0004, boards `V5-*`): 960 × 600, fixed, centred, our own frame with the traffic lights, all three
+// on (owner, 2026-12-30); in full screen the 960 × 600 stand in the middle of the plate. The page of the step on screen, and under it
+// the bar: a line at 504, the step dots at 56,549, a note after them, the keys right 24, top 530.
 //
 // The step contract, so each step's unit works in its own file only (never Models.swift, Snapshot.swift or this file):
 // - Each step is a view in `Onboarding/<Name>Step.swift` that conforms to `OnboardingStepView`. It draws the whole window above the
@@ -27,7 +28,8 @@ import TranscribeKit
 //   summaries dropped or added while the user has not reached them (`checkSummaries`); the lid read every 2 s while step 3's
 //   `checksAgain`; on the window becoming key, the folder's write check, this Mac's free disk and models, Ollama, the grants and the
 //   AI apps read again (`onboardingWindowBecameKey`); the grants also on the app becoming active. A stopped speech model's download
-//   is announced by `AppModel`. Ending (Get Started, Escape) shows the main window and fades this one out over it (`Move.settle`).
+//   is announced by `AppModel`. Ending (Get Started, Escape) shows the main window and fades this one out over it (`Move.settle`),
+//   from full screen once it is back on the desktop.
 // - A new step's page fades in as the old one fades out (`Move.pageOut`, `pageIn`); the bar stays. Moves are `Move` tokens, once per
 //   event; with Reduce Motion each step shows its still at once.
 
@@ -63,6 +65,10 @@ struct OnboardingWindow: View {
     @State private var shown = OnboardingWindow.cameIn
     /// `Move.settle`: the run has ended and the window gives way; it keeps drawing the last step meanwhile.
     @State private var leaving = false
+    /// The run has ended in full screen: `giveWay` waits until the window is back on the desktop.
+    @State private var waitsForDesktop = false
+    /// The way into full screen is under way: AppKit may not hear `toggleFullScreen` until it is in.
+    @State private var enteringFullScreen = false
     /// A key pressed before then is not heard: a new step's keys wait until its page is in, so a double press never skips a step
     /// unseen.
     private static var answersFrom = Date.distantPast
@@ -110,6 +116,10 @@ struct OnboardingWindow: View {
         .map { $0.contains { $0.bundleURL?.lastPathComponent == "Ollama.app" } }
         .removeDuplicates().dropFirst().eraseToAnyPublisher()
 
+    private static let fullScreenMoves = Publishers.MergeMany(
+        [NSWindow.willEnterFullScreenNotification, NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification]
+            .map { NotificationCenter.default.publisher(for: $0) })
+
     /// Get Model… while its window is behind the main one, or in the Dock.
     static func bringForward() {
         window?.deminiaturize(nil)
@@ -134,17 +144,21 @@ struct OnboardingWindow: View {
         }
         .frame(width: 960, height: 600, alignment: .topLeading)
         .opacity(shown ? 1 : 0)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Instrument.plate)
         .ignoresSafeArea()
         // The window's size is set on the window (`opened`): SwiftUI adds more than the title bar's inset to a fixed content size.
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .background(WindowChrome())
-        .background(Hook(opened: opened, becameKey: model.onboardingWindowBecameKey, closed: closed))
-        // Escape, where the close light is on; Command-W too, as File, with its Close, is not in the menu bar here.
+        .background(Hook(opened: opened, becameKey: becameKey, closed: closed))
+        // Escape, once onboarding may end. Command-W, as File, with its Close, is not in the menu bar here: with the end's fade where it
+        // may end, else as the close light.
         .background {
-            ForEach([KeyboardShortcut.cancelAction, KeyboardShortcut("w")], id: \.self) { shortcut in
+            Group {
                 Button("") { if model.onboardingMayClose { model.endOnboarding() } }
-                    .keyboardShortcut(shortcut)
+                    .keyboardShortcut(.cancelAction)
+                Button("") { if model.onboardingMayClose { model.endOnboarding() } else { Self.window?.performClose(nil) } }
+                    .keyboardShortcut("w")
             }
             // Not `opacity(0)` with `accessibilityHidden`: VoiceOver still met two buttons without a name.
             .hidden()
@@ -158,11 +172,28 @@ struct OnboardingWindow: View {
         .probeWindow("onboarding")
         // Snapshots draw the window in front as the boards do.
         .transformEnvironment(\.appearsActive) { if Snapshot.voice != nil { $0 = true } }
-        .windowDismissBehavior(model.onboardingMayClose ? .enabled : .disabled)
         .windowMinimizeBehavior(.enabled)
-        .windowFullScreenBehavior(.disabled)
         .navigationTitle(run?.modelOnly == true ? "Speech Model" : "Welcome to \(AppInfo.name)")
         .onChange(of: model.onboarding, initial: true) { _, now in if let now { last = now } else { settle() } }
+        .onReceive(Self.fullScreenMoves) { note in
+            guard let window = Self.window, note.object as? NSWindow === window else { return }
+            switch note.name {
+            case NSWindow.willEnterFullScreenNotification:
+                enteringFullScreen = true
+                // A fixed window may keep its size there: it fills the screen as one that can resize.
+                window.styleMask.insert(.resizable)
+            case NSWindow.didEnterFullScreenNotification:
+                enteringFullScreen = false
+                MenuBar.focus.fullScreen = true
+                // After this notification: AppKit is still in the move while it posts it.
+                if waitsForDesktop { DispatchQueue.main.async { window.toggleFullScreen(nil) } }
+            default: // Out of it.
+                enteringFullScreen = false
+                MenuBar.focus.fullScreen = false
+                window.styleMask.remove(.resizable)
+                if waitsForDesktop { giveWay() }
+            }
+        }
         .onChange(of: run?.step) { Self.answersFrom = .now + (Move.pageIn.delay + Move.pageIn.ms) / 1000 }
         // Step 5: Ollama may start, get its model or quit at any time. Step 3: the lid changes without telling the app.
         .task(id: run?.step) { await model.recheckOllama() }
@@ -207,11 +238,27 @@ struct OnboardingWindow: View {
         Onboarding.dots(run.step, in: run.steps).map { AnyHashable($0.number) } ?? AnyHashable(run.step)
     }
 
-    /// The run has ended (Get Started, Escape): the main window shows, and this one fades out over it, then goes; never a moment with
-    /// no window. The whole window fades, not its content inside the plate.
+    /// The run has ended (Get Started, Escape). From full screen the window goes back to the desktop first, where the main window opens.
     private func settle() {
         guard !leaving else { return }
         leaving = true
+        if !Self.closedHere, let window = Self.window, enteringFullScreen || window.styleMask.contains(.fullScreen) {
+            waitsForDesktop = true
+            if !enteringFullScreen { window.toggleFullScreen(nil) }
+            // A move that fails is told only to the window's delegate, which is SwiftUI's: never a page left with dead keys.
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                if waitsForDesktop { giveWay() }
+            }
+        } else {
+            giveWay()
+        }
+    }
+
+    /// The main window shows, and this one fades out over it, then goes; never a moment with no window. The whole window fades, not
+    /// its content inside the plate.
+    private func giveWay() {
+        waitsForDesktop = false
         showMain()
         guard !Self.closedHere, Snapshot.voice == nil, let window = Self.window else { return close() }
         // AppKit fades the window, so `Move.settle` plays here by hand; it `stays` with Reduce Motion.
@@ -234,18 +281,48 @@ struct OnboardingWindow: View {
     private func opened(_ window: NSWindow) {
         Self.window = window
         // 960 × 600 with the title bar in it, fixed (decision 9); after `WindowChrome` has made the content full size.
-        DispatchQueue.main.async {
-            window.styleMask.remove(.resizable)
-            window.setContentSize(NSSize(width: 960, height: 600))
-            window.center()
-        }
+        DispatchQueue.main.async { fixSize(window) }
         MenuBar.onboardingOpen = true
     }
 
-    /// The close light, where it is on: the end, as Get Started.
+    private func fixSize(_ window: NSWindow) {
+        window.styleMask.remove(.resizable)
+        window.setContentSize(NSSize(width: 960, height: 600))
+        window.center()
+    }
+
+    private func becameKey() {
+        DispatchQueue.main.async {
+            guard let window = Self.window else { return }
+            allowFullScreen(window)
+            // Closed in full screen, it may open again as large as the screen.
+            if !enteringFullScreen, !window.styleMask.contains(.fullScreen), window.frame.size != NSSize(width: 960, height: 600) { fixSize(window) }
+        }
+        model.onboardingWindowBecameKey()
+    }
+
+    /// The green light: full screen is the fixed window's only other size. SwiftUI's `windowFullScreenBehavior` leaves it off on a window
+    /// that cannot resize, and turns it off again each time the window opens, so it is set after that.
+    private func allowFullScreen(_ window: NSWindow) {
+        window.collectionBehavior.remove(.fullScreenNone)
+        window.collectionBehavior.insert(.fullScreenPrimary)
+    }
+
+    /// The close light: the end, as Get Started. At a launch before onboarding may end there is no app to go on to yet, so it quits
+    /// and the next launch starts onboarding again (owner, 2026-12-30).
     private func closed() {
         MenuBar.onboardingOpen = false
-        guard model.onboarding != nil, !Self.quitting else { return }
+        // Closed on its way back to the desktop, after the end: the main window now, or the app quits with its last window.
+        if waitsForDesktop, !Self.quitting {
+            Self.closedHere = true
+            return giveWay()
+        }
+        guard let run = model.onboarding, !Self.quitting else { return }
+        guard !run.atLaunch || model.onboardingMayClose else {
+            // Not left to the last window's close: Settings may be open. After this close is done.
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+            return
+        }
         Self.closedHere = true
         // Now, not when the view hears of the end: AppKit may ask before that whether to quit with its last window.
         Self.handingOver = !MenuBar.mainOpen
@@ -266,7 +343,8 @@ struct OnboardingWindow: View {
     }
 
     private func restore() {
-        (leaving, Self.closedHere) = (false, false)
+        (leaving, Self.closedHere, waitsForDesktop, enteringFullScreen) = (false, false, false, false)
+        MenuBar.focus.fullScreen = false
         Self.window?.level = .normal
         Self.window?.alphaValue = 1
     }
@@ -429,6 +507,8 @@ enum MenuBar {
 
     @Observable final class Focus {
         fileprivate(set) var onboardingKey = false
+        /// The onboarding window is in full screen: Window's item says Exit (`OnboardingFullScreen`).
+        fileprivate(set) var fullScreen = false
     }
 
     static func refresh() {

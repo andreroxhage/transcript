@@ -72,7 +72,10 @@ struct TranscribeApp: App {
         .commands {
             CommandGroup(after: .appSettings) { ConnectAppItem(model: model) }
             // Onboarding keeps the app menu, Edit and Window (MenuBar): its steps' links are in Window.
-            CommandGroup(before: .windowList) { OnboardingLinks(model: model) }
+            CommandGroup(before: .windowList) {
+                OnboardingFullScreen()
+                OnboardingLinks(model: model)
+            }
             CommandGroup(replacing: .singleWindowList) { MainWindowItem(model: model) }
             // Our own sidebar, so our own command, with the system's title and shortcut.
             CommandGroup(replacing: .sidebar) {
@@ -263,6 +266,17 @@ private struct MainWindowItem: View {
 
     var body: some View {
         if model.onboarding?.atLaunch != true { Button(AppInfo.name) { openWindow(id: "main") } }
+    }
+}
+
+/// Window > Enter Full Screen, while onboarding's window is key: View, which has the system's, is hidden then (MenuBar).
+private struct OnboardingFullScreen: View {
+    var body: some View {
+        if MenuBar.focus.onboardingKey {
+            Button(MenuBar.focus.fullScreen ? "Exit Full Screen" : "Enter Full Screen") { OnboardingWindow.window?.toggleFullScreen(nil) }
+                .keyboardShortcut("f", modifiers: [.command, .control])
+            Divider()
+        }
     }
 }
 

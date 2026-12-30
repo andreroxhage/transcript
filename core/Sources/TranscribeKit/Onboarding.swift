@@ -18,8 +18,8 @@ public enum Onboarding {
 
     public static func shows(_ defaults: UserDefaults) -> Bool { !defaults.bool(forKey: key) }
 
-    /// Whether Escape and the close light may end onboarding: nothing transcribes without a speech model (owner, 2026-12-15), but a
-    /// Mac that fits none keeps its library.
+    /// Whether Escape, and at a launch the close light, may end onboarding: nothing transcribes without a speech model (owner,
+    /// 2026-12-15), but a Mac that fits none keeps its library.
     public static func mayClose(modelOnDisk: Bool, downloading: Bool, anyModelFits: Bool) -> Bool {
         modelOnDisk || downloading || !anyModelFits
     }

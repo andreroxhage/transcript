@@ -49,11 +49,12 @@ struct DialogKey {
 }
 
 /// Where a dialog stands: in the middle, on a scrim, or over the page, so far from its edges. `tip`: over the page as well, in the
-/// V5 boards' popover look (`.tip`, `Slab.Kind.tip`), beside the key that opens it.
+/// V5 boards' popover look (`.tip`, `Slab.Kind.tip`), beside the key that opens it, and so far from the top left of the view it is on:
+/// in full screen onboarding's page is not at the window's.
 enum DialogPlace {
     case middle
     case over(Alignment, EdgeInsets)
-    case tip(Alignment, EdgeInsets)
+    case tip(EdgeInsets)
 }
 
 extension View {
@@ -414,11 +415,15 @@ private final class Layer: NSView {
             }
             .accessibilityHidden(true))
         case .dialog(_, _, let keys, let place, let width, let inside):
-            let alignment: Alignment, insets: EdgeInsets, kind: Slab.Kind
+            let alignment: Alignment, kind: Slab.Kind
+            var insets: EdgeInsets
             switch place {
             case .middle: (alignment, insets, kind) = (.center, EdgeInsets(), .alert)
             case .over(let corner, let edges): (alignment, insets, kind) = (corner, edges, .over)
-            case .tip(let corner, let edges): (alignment, insets, kind) = (corner, edges, .tip)
+            case .tip(let edges):
+                (alignment, insets, kind) = (.topLeading, edges, .tip)
+                insets.top += view.opener.minY
+                insets.leading += view.opener.minX
             }
             let onScrim = kind.travel == Slab.Kind.alert.travel
             environment.scrimmed = scrimmed || onScrim

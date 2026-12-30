@@ -83,12 +83,14 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         return min(height, screen)
     }
 
-    /// The window's height on this tab, the boards' (`S-9-*`, `S-12-settings-*`, `S-13-settings-ai*`).
+    /// The window's height on this tab, the boards' (`S-9-*`, `S-12-settings-*`, `S-13-settings-ai*`); Vocabulary with several projects
+    /// has no board.
     var height: CGFloat {
         switch self {
         case .general: Self.generalHeight
         case .projects: 900
-        case .vocabulary: 400
+        // The project key is higher than the one project's name.
+        case .vocabulary: ProjectStore.shared.hasSeveral ? 424 : 400
         case .ai: 648
         }
     }
@@ -397,35 +399,59 @@ struct SettingsRow<Name: View, Control: View>: View {
     }
 }
 
-/// Names and terms every transcription in the current project should spell right, app and CLI.
+/// Names and terms every transcription in a project should spell right, app and CLI. It opens on the current project; any other's list
+/// is edited here too, without switching to it.
 struct VocabularySettings: View {
-    @Bindable private var store = ProjectStore.shared
+    private let store = ProjectStore.shared
+    @Environment(AppModel.self) private var model
+    @Environment(\.undoManager) private var undoManager
     @FocusState private var focused: Bool
 
     var body: some View {
-        let note = Vocabulary.fitNote(store.vocabularyTerms)
+        // A picked project may be removed meanwhile.
+        let project = store.project(model.vocabularyProject) ?? store.current
+        let note = Vocabulary.fitNote(Vocabulary.terms(from: project.vocabulary))
         VStack(alignment: .leading, spacing: 0) {
             // Each project has its own list (#173): the title says whose this is.
-            Typeset(store.current.name, .label, Instrument.ink2)
-                .accessibilityAddTraits(.isHeader)
-                .padding(.bottom, 10)
+            if store.hasSeveral {
+                KeyPicker("Project", selection: Binding { project.id } set: { model.vocabularyProject = $0 },
+                          options: store.projects.list.map { .init($0.name, $0.id, detail: $0.id == store.current.id ? "Current project" : nil) },
+                          size: .small, icon: .folder, fill: .leading)
+                    // As wide as the sidebar's project key, so a long name ends in an ellipsis.
+                    .frame(width: 214, alignment: .leading)
+                    .padding(.bottom, 14)
+            } else {
+                Typeset(project.name, .label, Instrument.ink2)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.bottom, 10)
+            }
             // A TextEditor, not a vertical TextField: there Return would submit instead of starting a new line.
-            TextEditor(text: $store.vocabulary)
+            TextEditor(text: Binding { store.project(project.id)?.vocabulary ?? "" } set: { store.setVocabulary(of: project.id, to: $0) })
                 .padding(.horizontal, -5) // the text view's own inset: the words start where the board's do
-                .typeset(store.vocabulary, .said, Instrument.ink)
+                .typeset(project.vocabulary, .said, Instrument.ink)
                 .autocorrectionDisabled()
                 .scrollContentBackground(.hidden)
                 .focused($focused)
                 .focusEffectDisabled()
-                .accessibilityLabel("Vocabulary for \(store.current.name)")
+                .accessibilityLabel("Vocabulary for \(project.name)")
+                // An editor of its own for each project: one project's names never reach another's list.
+                .id(project.id)
                 .padding(EdgeInsets(top: 16, leading: 20, bottom: 16, trailing: 20))
                 .frame(height: 190)
                 .opening(.paper)
                 .overlay { if focused { FocusRing(corner: 30, out: Instrument.ringField) } }
             Typeset("One name or term per line, spelled right.", .note, Instrument.ink2).padding(.top, 8)
-            Typeset("Used only for recordings in this project. Switch project in the sidebar to edit another.", .note, Instrument.ink2)
+            Typeset("Used only for recordings in this project.", .note, Instrument.ink2)
             if let note { Typeset(note, .note, Instrument.ink2) }
         }
+        // The window's Undo is shared: without this it would change the list no longer shown.
+        .onChange(of: project.id) { undoManager?.removeAllActions() }
+        // Another tab, a closed window (which may keep its views) or another current project: the current project again.
+        .onDisappear { model.vocabularyProject = nil }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) {
+            if ($0.object as? NSWindow)?.identifier?.rawValue == "com_apple_SwiftUI_Settings_window" { model.vocabularyProject = nil }
+        }
+        .onChange(of: store.current.id) { model.vocabularyProject = nil }
     }
 }
 
